@@ -74,6 +74,18 @@
 .code-block-body.code-wrap pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .code-block-body.code-collapsed pre { max-height: 24rem; overflow: hidden; }
 
+/* Plain-text fences (grammar-less: ```text, unlabeled, unknown ids) read as
+   prose, not code: one step larger type, relaxed leading, full-contrast text
+   and roomier padding.  CodeBlock seeds the Wrap control ON for these blocks,
+   so long derivations and logs fold instead of hiding behind a horizontal
+   scrollbar; the toggle still restores exact layout when needed. */
+.code-block.code-plain .code-block-body { padding: 1rem 1.125rem; }
+.code-block.code-plain .code-block-body code {
+  font-size: 0.875rem;
+  line-height: 1.7;
+  color: var(--foreground);
+}
+
 /* Line-number gutter (CSS counters — never reaches the clipboard) */
 .code-block-body.line-numbers { counter-reset: code-line; }
 .code-block-body.line-numbers .line {
