@@ -770,17 +770,7 @@ export function useChat({
   // directive). Streaming-completion auto-repair (runRepairRounds) stays
   // for document fences.
 
-  const send = useCallback(async (text: string, opts: { mode?: ChatMode; attachments?: any[] } = {}): Promise<boolean> => {
-    // F153 (2026-11-24): the composerGate acceptance law — a turn exists with
-    // text OR ready evidence. A ready file with no typed text is a complete
-    // request (the model's task is to read it). A REFUSED send (busy, nothing
-    // sendable) answers false and the composer leaves the draft and tray
-    // untouched: previously this guard silently returned on an attachment-only
-    // send while ChatInput had already emptied the tray — the ready file was
-    // destroyed and no request was ever made.
-    if (sendBusyRef.current) return false;
-    if (!acceptsTurn({ text, attachments: opts.attachments ?? [] })) return false;
-    sendBusyRef.current = true;
+  const runTurn = useCallback(async (text: string, opts: { mode?: ChatMode; attachments?: any[] } = {}): Promise<void> => {
     // Fold the finished previous turn into the model-facing array before
     // this turn measures tokens or reads the history (the rebuild is lazy so
     // it never races rAF-batched stream deltas).
@@ -1049,12 +1039,30 @@ export function useChat({
       stopProgressTick();
       setStatus(prev => (prev === "streaming" ? "complete" : prev));
     }
-    // The turn was ACCEPTED and ran (its outcome is carried by status/error;
-    // false is returned only for a refusal, where nothing happened).
-    return true;
   }, [model, apiUrl, apiKey, handleEvent, runRepairRounds, flushPending,
       flushProgress, stopProgressTick, finishProgress, compact, materializeLlmHistory,
       closeReasoningInterval, closeOpenActivities]);
+
+  const send = useCallback((text: string, opts: { mode?: ChatMode; attachments?: any[] } = {}): Promise<boolean> => {
+    // F153 (2026-11-24): the composerGate acceptance law — a turn exists with
+    // text OR ready evidence. A ready file with no typed text is a complete
+    // request (the model's task is to read it). A REFUSED send (busy, nothing
+    // sendable) answers false and the composer leaves the draft and tray
+    // untouched: previously this guard silently returned on an attachment-only
+    // send while ChatInput had already emptied the tray — the ready file was
+    // destroyed and no request was ever made.
+    if (sendBusyRef.current) return Promise.resolve(false);
+    if (!acceptsTurn({ text, attachments: opts.attachments ?? [] })) return Promise.resolve(false);
+    sendBusyRef.current = true;
+    // ACCEPTANCE resolves at turn START (2026-12-09): the turn body commits
+    // synchronously inside runTurn (bubbles, status, fence, abort controller),
+    // and the stream, repair and settlement continue UNAWAITED behind it — the
+    // law the repair suite pins. The composer's draft clear therefore fires
+    // while the turn streams, not after the whole turn ends; runTurn's finally
+    // releases the busy lock and carries the outcome through status/error.
+    void runTurn(text, opts);
+    return Promise.resolve(true);
+  }, [runTurn]);
 
   const stop = useCallback(() => {
     const id = assistantIdRef.current;

@@ -108,6 +108,12 @@ function mountChat(): ReturnType<typeof useChat> {
   return api;
 }
 
+// The turn runs UNAWAITED behind ACCEPTANCE (the law the repair suite pins):
+// assertions on the request the client built wait for it to land first.
+const settle = async () => {
+  for (let i = 0; i < 12; i++) await new Promise(r => setTimeout(r, 0));
+};
+
 describe("useChat.send: the owner accepts a ready file with no text", () => {
   const realFetch = globalThis.fetch;
   let bodies: any[];
@@ -125,6 +131,7 @@ describe("useChat.send: the owner accepts a ready file with no text", () => {
     const chat = mountChat();
     const accepted = await chat.send("hello there");
     expect(accepted).toBe(true);
+    await settle();
     expect(bodies).toHaveLength(1);
     const user = bodies[0].messages.find((m: any) => m.role === "user");
     expect(user.content).toBe("hello there");
@@ -134,6 +141,7 @@ describe("useChat.send: the owner accepts a ready file with no text", () => {
     const chat = mountChat();
     const accepted = await chat.send("", { attachments: [ready()] });
     expect(accepted).toBe(true);
+    await settle();
     expect(bodies).toHaveLength(1);
     const user = bodies[0].messages.find((m: any) => m.role === "user");
     expect(Array.isArray(user.content), "attachment send must ride as a parts array, not empty text").toBe(true);
@@ -159,6 +167,51 @@ describe("useChat.send: the owner accepts a ready file with no text", () => {
     const first = chat.send("one");
     expect(await chat.send("two")).toBe(false);
     expect(await first).toBe(true);
+    await settle();
     expect(bodies).toHaveLength(1);
+  });
+});
+
+describe("useChat.send: ACCEPTANCE resolves at turn START, not turn end", () => {
+  it("the acceptance Promise settles at commit — before the turn's first request lands", async () => {
+    // The composer clears the draft on this Promise (F153), so the clear must
+    // not wait for the turn to finish. Timing law: send() returns a Promise
+    // that is already resolved at commit time (a microtask later); anything
+    // gated on turn END stays pending here — with the stream still OPEN the
+    // old timing never resolves at all.
+    const realFetch = globalThis.fetch;
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    const frame = "data: " + JSON.stringify(
+      { choices: [{ delta: { content: "partial" }, finish_reason: null }] },
+    ) + "\n\n";
+    const bytes = new TextEncoder().encode(frame);
+    let firstRead = false;
+    globalThis.fetch = (async (_url: any) => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ "content-type": "text/event-stream" }),
+      body: {
+        getReader: () => ({
+          read: async () => {
+            if (!firstRead) { firstRead = true; return { done: false, value: bytes }; }
+            await gate;
+            return { done: true, value: undefined };
+          },
+        }),
+      },
+    }) as unknown) as any;
+    try {
+      const chat = mountChat();
+      let settled = false;
+      const accepted = chat.send("keep the stream open");
+      accepted.then(v => { expect(v).toBe(true); settled = true; });
+      await Promise.resolve(); // one microtask: commit-time resolution lands
+      expect(settled).toBe(true);
+    } finally {
+      release();
+      globalThis.fetch = realFetch;
+    }
+    await settle();
   });
 });

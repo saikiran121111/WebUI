@@ -187,6 +187,7 @@ describe("useChat.retry: rewind + accepted resend is ONE operation", () => {
     chat.load(seededChat());
     const baseTokens = chat.activeTokenCount(); // the seeded [u_seed, a_seed]
     expect(await chat.send("what about Q3?")).toBe(true);
+    await settle(); // the turn runs unawaited behind ACCEPTANCE
     expect(bodies).toHaveLength(1);
 
     chat.retry();
