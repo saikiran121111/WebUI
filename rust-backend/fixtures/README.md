@@ -30,6 +30,50 @@ semantics, **comparison class**, env preconditions, normalization notes.
   knowingly buggy (`sse/02` think split, `sse/03` UTF-8 split; MIGRATION-MAP Rule 4). The Rust
   port conforms to the recorded `expectedRust*` values, not to the mangled TS bytes.
 
+## Brief §6 (2026-11-13/14): three-way classification of every recorded expectation
+
+Every fixture pin is classified as one of three kinds — the brief forbids letting
+a fixture silently promote a defect into a contract:
+
+1. **Protocol/serialization contract** — the BYTES are the spec; changing them is a
+   contract change, never a bugfix: `decision/01–05` envelope bytes (incl. integer
+   `confidence` serialization), `errors/*` full header sets, chat byte-exact bodies,
+   `skills/06` sha256 hashes, `attachments/*` + `attachments/store/` on-disk bytes.
+   These replay byte-exact in Rust and were NEVER re-recorded for §5a–§5l. A 2026-11-17 exception exists (D-068): `attachments/01`, `04`, `05` and `06`
+   WERE re-recorded through the sanctioned `RUKE_GOLDEN_UPDATE=1` harness, because the emitted
+   honesty block gained the `[ranking: ...]` line; the diff was reviewed character-by-character
+   and is a pure insertion. `attachments/store/` bytes were NOT touched.
+2. **Semantic expectation** — behavioral pins that record CURRENT correct semantics
+   (`comparison: "semantic"`): `decision/06` intent vectors, the attach rules behind
+   `attachments/*`, web tool-envelope ledgers. Re-recorded only when the underlying
+   law legitimately evolves (e.g. §4a intent law, §5l word class — each re-record is
+   logged in the fixture `_meta` notes and in this README).
+3. **Known legacy defect** — pins that recorded a BUG. §6 requires fixing the defect
+   in BOTH runtimes and moving the pin to the corrected behavior, never exempting
+   the example in production:
+   - `sse/02`/`sse/03` approved-deviation matrices — RESOLVED 2026-10-26 (Rust
+     conforms to recorded `expectedRust*`, not to mangled TS bytes).
+   - `decision/06` pre-§4a pins (ASCII-`\b` splits, INTENT_ORDER precedence,
+     confidence `1`) — flipped 2026-11-13 to corrected semantics; notes field says so.
+   - `attach-router-phrase` `cafélast 10 minutes` pin — flipped 2026-11-14 (§5l):
+     the old pin required the ASCII-`\b` defect; the Unicode class makes the glued
+     phrase dead so the query honestly routes `whole_video`. Fixture bytes unaffected
+     (no golden fixture query contains glued non-ASCII; replays stayed byte-exact).
+   - Injection off-by-one family — **RECORDED, deliberately not fixed** (Part-2 §8):
+     the recorded `lastUserIdx+1` ordering is what shipped and what clients rely on;
+     it is pinned as a recorded legacy behavior with its web half already superseded.
+   - `ruke-modality` / `ruke-task-scope` ASCII scans — **kept as-is, not a defect**:
+     they scan brand/domain/latin-token surfaces where ASCII-only word logic IS the
+     correct scope; §5l's Unicode class applies to free-text query routing. This is
+     "valid compatibility coverage", not overfitting.
+
+Held-out law: independently generated held-out families live in TESTS, never in
+production sources and never as fixture examples —
+`__tests__/server/attach-boundary-heldout.test.ts` ↔ `router.rs
+unicode_word_class_heldout`, `engine.rs mark_final_words_glue_like_latin_words`,
+decision/06's non-Latin vectors. Every flipped heuristic ships a spaced positive
+control AND a glued counterexample, in English + Telugu + Devanagari + Han + Thai.
+
 ## Determinism & normalization rules
 
 - Stage-event `ms` timing digits are replaced with `"<ms>"` (`normalizeBodyMs` / `normalizeMs`).
@@ -113,6 +157,15 @@ SERP + pages via tool envelopes.
    order. The `X-Web-Citations`/`X-Search-Gate` header pair is GONE from EVERY chat response:
    the legacy stream:false path is a PLAIN FORWARD (`web-search/02`) — headers, stage frames,
    tools and evidence are all absent there.
+   TERMINAL-OWNERSHIP LAW (F16, 2026-11-15 brief): the completion snapshot rides BEFORE the
+   single `data: [DONE]` sentinel, never after it. Anything emitted after the terminal sentinel
+   is chunking-dependent dead bytes — the client stops at `[DONE]`, so the final ledger/citation
+   snapshot silently disappeared depending on how the network split frames. Corpus bytes for
+   `web-search/01`, `03`, `04` were re-recorded through the sanctioned `RUKE_GOLDEN_UPDATE=1`
+   seam (never hand-edited) and the diff was verified frame-by-frame: identical frame multisets,
+   identical non-body sections, ONLY the trailing `web_meta` ↔ `done` pair swapped. Re-record is
+   only ever legitimate for a documented contract change like this one — never to silence a
+   failing assertion.
 7. `metasearch()` leaves an uncleared 15 s hard-cap `setTimeout` after every call (delays vitest
    worker exit; harmless) — Part 6 port must still honour the 15 s cap semantics.
 8. Gate regexes `KNOWN_SITE_TOKEN_RE`/`DOMAIN_TLD_TOKEN_RE` in `search-gate.ts` are defined but
@@ -183,6 +236,31 @@ SERP + pages via tool envelopes.
   `attachment_replay` 6/6 and `store_compat` 6/6 are byte-exact against the
   re-recorded fixtures; ruke-attach and TS `rules()` stay byte-identical.
 
+- **Re-recorded 2026-11-17 (D-068, the `[ranking:]` honesty line).** The retrieval owner now emits a
+  `[ranking: ...]` line next to the `[coverage: ...]` line, so the four fixtures carrying a
+  knowledge_index block (`01`, `04`, `05`, `06`) were re-recorded from the live TypeScript oracle
+  with `RUKE_GOLDEN_UPDATE=1 npx vitest run __tests__/rust-golden/attachments.test.ts` (never
+  hand-edited). A character-level diff review confirmed a pure insertion of that one line - 8
+  changed lines, because each fixture stores the block twice (`bodyText` + `bodyJson`).
+  `attachments/store/` was NOT re-recorded (turn text is not part of the on-disk index). Rust parity
+  landed first: `crates/ruke-attach/src/turn.rs` `rank_line()` + `NO_RERANK_ROUTE`, pinned by the
+  unit test `rank_line_mirrors_turn_ts_byte_for_byte` (ruke-attach lib 87 passed), then
+  `attachment_replay` 6/6 byte-identical against the re-recorded bytes. Documented divergence: the
+  TypeScript "fewer than two candidates were ranked" wording is not computable from Rust `Evidence`
+  (it carries no candidate-field size) and no fixture query reaches it.
+
+- **Re-recorded 2026-11-24 (F152 Part 4, the answer-wording law).** The brief's Part 4 mandates that
+  the answer's voice depend on what the reader ACTUALLY read, so the `rules()` base grew one
+  sentence — direct requested format; after a closer read was attempted, name narrowly WHICH part
+  could not be read and WHERE it sits; never blame the user for how the file was made, never claim
+  the content was not given; engine/decoding errors stay in diagnostics. The four fixtures carrying
+  a knowledge_index block (`01`, `04`, `05`, `06`) were re-recorded from the live TypeScript oracle
+  with `RUKE_GOLDEN_UPDATE=1 npx vitest run __tests__/rust-golden/attachments.test.ts` (never
+  hand-edited) — a pure insertion, 2 lines each (`bodyText` + `bodyJson`). Rust parity landed first:
+  `crates/ruke-attach/src/turn.rs` `rules()` segment 1, byte-identical, pinned by
+  `rules_variant_boundaries_are_exact` (ruke-attach lib 100 passed). `attachments/store/` was NOT
+  re-recorded (turn text is not part of the on-disk index).
+
 - **attachments/01–06: GREEN.** `crates/ruke-server/tests/attachment_replay.rs` (6/6) replays
   every fixture through the FULL Rust chat pipeline (`POST /api/chat` on the library router):
   `assert_response` (status, full header set, ms-normalized or byte-exact body, logical frames —
@@ -210,6 +288,18 @@ SERP + pages via tool envelopes.
 - Part-4 corpus re-verified alongside (golden_replay 19/19, scrubber 2/2) — attachment wiring did
   not regress chat/errors/sse fixtures.
 
+## media/ - cross-language numeric answer keys (TS <-> Python)
+
+`media/measured-prefix-v1.json` is NOT a wire-corpus fixture. It is the single shared answer
+key for the decoded-prefix rule (brief 3-D): how far a scene-cut decoder may honestly be said
+to have got. Producer side: `python-backend/ruke_ml/video/scenes.py::measured_prefix_end`,
+bound by `python-backend/tests/test_video_scan.py::MeasuredPrefixContractTests`. Consumer side:
+`lib/server/attachindex/timeline.ts::measuredPrefixEnd`, bound by
+`__tests__/attach-timeline-f04.test.ts`. Both suites read the SAME file, so the rule cannot be
+redefined on one side alone: an unmeasured prefix is always 0.0 (unknown), a duration is never a
+measurement, and a boolean is never a measurement. `contract_fields` documents the payload
+fields (`cut_scan.scanned_seconds` / `cut_scan.prefix_measured` / `cut_scan.truncated`) and
+the consumer rule that an ABSENT `prefix_measured` means unknown, never full coverage.
 ## Regenerating
 
 ```

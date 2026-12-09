@@ -91,12 +91,14 @@ fn decision_route_fixtures_replay_byte_exact() {
 
 #[test]
 fn envelope_confidence_and_key_order_bytes() {
-    // §14 resolution: confidence renders as integer `1`, never `1.0`.
+    // §14 resolution + §4a: JS number rendering — an integral 1 renders as
+    // `1` (still pinned by the ruke-contracts passthrough golden), while
+    // post-§4a decision envelopes render as floats: JSON.stringify(0.8).
     let fix = load("decision/01-route-excel-match.json");
     let r = decision_route(fix["request"]["rawBody"].as_str().unwrap());
     assert!(
-        r.body.contains("\"confidence\":1,"),
-        "confidence must serialize as `1`: {}",
+        r.body.contains("\"confidence\":0.8,"),
+        "confidence must serialize as `0.8`: {}",
         r.body
     );
     assert!(
@@ -148,7 +150,26 @@ fn intent_matcher_vectors_replay_full_envelope_fields() {
             v["stripped_prompt"].as_str().unwrap(),
             "trim for {prompt:?}"
         );
-        assert_eq!(env.confidence, 1.0);
+        // §4a: honest per-outcome confidence (0.8 verb-bound, 0.5
+        // uncertain) — pinned per-vector by the re-recorded corpus.
+        assert_eq!(
+            env.confidence,
+            v["confidence"].as_f64().expect("vector confidence"),
+            "confidence for {prompt:?}"
+        );
+        // F02: requested deliverables are recorded explicitly, in
+        // first-appearance order; a miss records none. This is what lets a
+        // multi-deliverable turn arm EVERY contract instead of losing one.
+        assert_eq!(
+            env.task_constraints,
+            v["task_constraints"]
+                .as_array()
+                .expect("vector task_constraints")
+                .iter()
+                .map(|x| x.as_str().expect("constraint string"))
+                .collect::<Vec<_>>(),
+            "task_constraints for {prompt:?}"
+        );
     }
     let blank = &fix["blankMessage"];
     let env = get_decision_sync(blank["prompt"].as_str().unwrap(), &[]);
@@ -289,9 +310,11 @@ fn core_skill_decision_block_fixture_04_string_equal() {
         block, expected,
         "<decision_skill> block must be string-identical to the injected system content"
     );
-    // 11144 = JS content length (UTF-16 units); block_bytes 11204 = UTF-8
-    // bytes — the gap is the skill text's non-ASCII characters.
-    assert_eq!(js_len(&block), 11144, "UTF-16 units of the recorded block");
+    // 12077 = JS content length (UTF-16 units) as of the 2026-11-20 D-070
+    // re-record (the trailing sentence now permits catalogue fences instead of
+    // the old blanket "never emit other renderer fences"); the re-recorded
+    // block_bytes anchor below pins the UTF-8 length independently.
+    assert_eq!(js_len(&block), 12077, "UTF-16 units of the recorded block");
 
     let anchor = &fix["upstreamCalls"][0]["anchors"][0];
     assert_eq!(

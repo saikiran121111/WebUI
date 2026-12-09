@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Attachment, ChatMode, Conversation, EffortLevel, Message } from "../lib/types";
 import { ChatClient, ChatClientError } from "../lib/chat/client";
+import { acceptsTurn, acceptsEdit } from "../lib/chat/composerGate";
 import { handleBrowserStage } from "../lib/browser-client/browserStore";
 import {
   compactConversation,
@@ -24,13 +25,14 @@ import {
   type BrokenFence,
 } from "../lib/render/fenceRepair";
 import { isRendererMode, type RendererMode } from "../lib/decision/types";
-import { buildResearchToolDefs, decodeSseHeaders } from "../lib/chat/streamHelpers";
+import { buildResearchToolDefs, closeOpenActivityEntries, decodeSseHeaders } from "../lib/chat/streamHelpers";
 import { sanitizeRichResult, type RichResult } from "../lib/web-search/rich-results";
 import {
   computeBaselines,
   TurnProgressTracker,
   type TurnProgressSnapshot,
 } from "../lib/progress/turnProgress";
+import { createTurnFence, type TurnFence, type TurnRef } from "../lib/progress/turnFence";
 
 export type SendStatus = "streaming" | "submitted" | "complete" | "error" | "aborted";
 
@@ -61,7 +63,10 @@ export interface UseChatReturn {
   reasoningContent: string;
   load: (conversation: Conversation) => void;
   clear: () => void;
-  send: (text: string, opts?: { mode?: ChatMode; attachments?: any[] }) => void;
+  /** Returns ACCEPTANCE: true = the turn started; false = refused (busy, or
+   *  no text AND no ready evidence — composerGate.acceptsTurn). The composer
+   *  clears the draft/tray only on true (F153). */
+  send: (text: string, opts?: { mode?: ChatMode; attachments?: any[] }) => Promise<boolean>;
   stop: () => void;
   retry: () => void;
   edit: (id: string, newContent: string) => void;
@@ -84,6 +89,29 @@ export interface UseChatReturn {
   activeTokenCount: () => number;
   compactThresholds: CompactThresholds | null;
   setCompactThresholds: (t: CompactThresholds) => void;
+}
+
+/**
+ * F153 (2026-11-24): the retry rewind, as ONE operation. Retry reuses the
+ * original user turn and its attachments EXACTLY ONCE — in the UI, in the
+ * saved history and in the model request — so the rewind removes the last
+ * assistant reply AND the user message that prompted it (send() appends the
+ * fresh user bubble itself). Removing only the reply (the previous behavior)
+ * left the original user bubble behind: after a retry the UI and the saved
+ * history carried the same user turn twice, and the no-pending llm rewind,
+ * which dropped only the reply by id, repeated the duplicate in the model
+ * request.
+ */
+export function retryRewind(prev: Message[]): { filtered: Message[]; removedIds: string[] } {
+  const reversed = [...prev].reverse();
+  const idx = reversed.findIndex(m => m.role === "assistant");
+  if (idx < 0) return { filtered: prev, removedIds: [] };
+  const assistant = reversed[idx];
+  const aPos = prev.findIndex(m => m.id === assistant.id);
+  const user = aPos > 0 && prev[aPos - 1].role === "user" ? prev[aPos - 1] : null;
+  const removedIds = user ? [user.id, assistant.id] : [assistant.id];
+  const kill = new Set(removedIds);
+  return { filtered: prev.filter(m => !kill.has(m.id)), removedIds };
 }
 
 function uid(prefix = ""): string {
@@ -333,8 +361,20 @@ export function useChat({
   const effortRef = useRef(effort);
   effortRef.current = effort;
   const assistantIdRef = useRef<string | null>(null);
+  // F18 (brief 2026-11-15) — TURN OWNERSHIP. Every stream frame is tagged with
+  // the turn that created it and applied only while that turn is current, so a
+  // late frame from an abandoned/superseded turn can never write citations,
+  // activity entries, revisions or usage onto the newest assistant bubble.
+  // The fence itself is a pure module (lib/progress/turnFence.ts).
+  const fenceRef = useRef<TurnFence | null>(null);
+  if (!fenceRef.current) fenceRef.current = createTurnFence();
+  const fence = fenceRef.current;
   const streamContentRef = useRef<string>("");
   const reasoningStartRef = useRef<number | null>(null);
+  /** §3 (2026-11-13): accumulated reasoning INTERVAL ms for the turn. */
+  const reasoningMsAccumRef = useRef(0);
+  /** Start of the currently-open reasoning interval; null = not reasoning now. */
+  const reasoningIntervalStartRef = useRef<number | null>(null);
   const sendBusyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const decisionModeRef = useRef<RendererMode | null>(null);
@@ -366,8 +406,14 @@ export function useChat({
       const next = { ...m };
       if (content) next.content = (m.content as string) + content;
       if (reasoning) next.reasoning = (m.reasoning as string) + reasoning;
-      if (reasoning && m.reasoningMs == null && reasoningStartRef.current != null) {
-        next.reasoningMs = Date.now() - reasoningStartRef.current;
+      // §3 (2026-11-13): reasoningMs = TOTAL across the ACTUAL reasoning
+      // intervals (thinking→tool→thinking cycles accumulate; closed
+      // intervals stay closed). Replaces the old first-flush latency stamp,
+      // which read as a fake "Thought for 0.0s" and poisoned the ETA baseline.
+      if (reasoning && reasoningStartRef.current != null) {
+        const elapsed = reasoningMsAccumRef.current
+          + (reasoningIntervalStartRef.current != null ? Date.now() - reasoningIntervalStartRef.current : 0);
+        if (elapsed > 0) next.reasoningMs = elapsed;
       }
       return next;
     }));
@@ -379,6 +425,28 @@ export function useChat({
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
+  }, []);
+
+  // §3 (2026-11-13 brief): thinking DURATION spans the ACTUAL intervals. An
+  // interval opens with the first reasoning delta after a gap and closes when
+  // the turn moves on — content starts, a web action starts (the model paused
+  // reasoning to act), or the turn finalizes. Tool rounds and writing are
+  // never billed as thinking.
+  const closeReasoningInterval = useCallback(() => {
+    const start = reasoningIntervalStartRef.current;
+    if (start == null) return;
+    reasoningMsAccumRef.current += Date.now() - start;
+    reasoningIntervalStartRef.current = null;
+  }, []);
+
+  // §3 closure law: an activity opened by a "started" frame must not outlive
+  // its turn. Engines close per-action; this stamps any entry still open when
+  // the TURN ends (user cancel → "cancelled"; stream error / unresolved
+  // action → "interrupted"). Pure logic lives in the lib helper (testable).
+  const closeOpenActivities = useCallback((id: string, status: "cancelled" | "interrupted") => {
+    setMessages(prev => prev.map(m => m.id === id
+      ? { ...m, webActivity: closeOpenActivityEntries(m.webActivity, status) }
+      : m));
   }, []);
 
   const scheduleFlush = useCallback(() => {
@@ -395,6 +463,14 @@ export function useChat({
 
   const load = useCallback((conversation: Conversation) => {
     releaseCompactOwnership(); // I28: an in-flight compact must not survive the swap
+    // F18/F21 ownership: SWITCHING CONVERSATIONS ends the previous turn. Its
+    // frames are fenced off, its transport is actually cancelled (so the
+    // server can release the single shared upstream permit instead of a
+    // hidden background turn), and its per-turn accumulators are cleared
+    // rather than leaking into the conversation the user just opened.
+    fence.invalidate();
+    abortRef.current?.abort();
+    abortRef.current = null;
     setMessages(conversation.messages ?? []);
     messagesRef.current = conversation.messages ?? [];
     // A new conversation always starts with a fresh LLM history that
@@ -410,13 +486,15 @@ export function useChat({
     setReasoningContent("");
     reasoningContentStateRef.current = "";
     reasoningStartRef.current = null;
+    reasoningMsAccumRef.current = 0;
+    reasoningIntervalStartRef.current = null;
     pendingContentRef.current = "";
     pendingReasoningRef.current = "";
     stopProgressTick();
     progressRef.current = null;
     fenceOpenedRef.current = false;
     setTurnProgress(null);
-  }, [stopProgressTick, releaseCompactOwnership]);
+  }, [stopProgressTick, releaseCompactOwnership, fence]);
 
   const clear = useCallback(() => {
     releaseCompactOwnership(); // I28
@@ -430,6 +508,7 @@ export function useChat({
     setCompactState({ lastRun: null, isCompacting: false, badgeAt: -1 });
     lastInputRef.current = null;
     assistantIdRef.current = null;
+    fence.invalidate();
     streamContentRef.current = "";
     pendingContentRef.current = "";
     pendingReasoningRef.current = "";
@@ -439,14 +518,28 @@ export function useChat({
     setReasoningContent("");
     reasoningContentStateRef.current = "";
     reasoningStartRef.current = null;
+    reasoningMsAccumRef.current = 0;
+    reasoningIntervalStartRef.current = null;
     stopProgressTick();
     progressRef.current = null;
     fenceOpenedRef.current = false;
     setTurnProgress(null);
-  }, [stopProgressTick, releaseCompactOwnership]);
+  }, [stopProgressTick, releaseCompactOwnership, fence]);
 
-  const handleEvent = useCallback((ev: any, abort: AbortController | null) => {
+  const handleEvent = useCallback((
+    ev: any,
+    abort: AbortController | null,
+    turn: TurnRef | null,
+  ) => {
+    // F18 ownership gate (checked BEFORE the abort signal): a frame is applied
+    // only while the turn THAT PRODUCED IT is still current. Abandoning a turn
+    // by switching chats never fired its abort signal, so without this fence a
+    // late frame from the old turn used to land on the newest assistant bubble
+    // — writing citations, activity entries or usage onto the wrong turn and
+    // making evidence history look like current work.
+    if (!fence.owns(turn)) return;
     if (abort?.signal.aborted) return;
+    const id = turn.id; // the message this frame belongs to, never "whatever is current now"
 
     // Server phase frames (ruke_stage): real counts into the tracker, plus
     // web metadata that streamed turns deliver in-band instead of headers.
@@ -461,7 +554,6 @@ export function useChat({
         handleBrowserStage(ev.stage.stage, ev.stage.session, ev.stage.tabId, ev.stage.turn);
       }
       if (ev.stage.stage === "web_meta") {
-        const id = assistantIdRef.current;
         const gateMeta = ev.stage.searchGate ?? ev.stage.researchLfm;
         // P5 rich-results transport: the frame carries the PresentationPlan
         // and the full validated surface set (OVERWRITE law — every re-emit
@@ -501,8 +593,7 @@ export function useChat({
       // resurrect retracted bytes.
       if (ev.stage.stage === "web:content_revise") {
         flushPending(true);
-        const id = assistantIdRef.current;
-        if (id) {
+        {
           const rawCut = ev.stage.contentCutTo;
           const repl = typeof ev.stage.contentText === "string" ? ev.stage.contentText : "";
           const applyCut = (base: string): string => {
@@ -520,7 +611,7 @@ export function useChat({
       // entry, terminal frames close it (matched on the most recent open
       // entry with the same kind+round, ⇔ the engine's pairing).
       if (ev.stage.stage === "web:activity") {
-        const id = assistantIdRef.current;
+        closeReasoningInterval(); // the engine is acting — thinking is on hold (§3 interval law)
         if (id) {
           const entry = {
             kind: String(ev.stage.activity ?? "unknown"),
@@ -556,8 +647,12 @@ export function useChat({
     }
 
     if (ev.reasoning) {
-      if (reasoningStartRef.current == null) {
-        reasoningStartRef.current = Date.now();
+      if (reasoningStartRef.current == null) reasoningStartRef.current = Date.now();
+      // One interval + tracker beat per reasoning RESUMPTION, so a
+      // thinking→tool→thinking cycle reopens the "Thinking…" step instead of
+      // leaving the panel stuck on the previous phase (§3 cycle law).
+      if (reasoningIntervalStartRef.current == null) {
+        reasoningIntervalStartRef.current = Date.now();
         progressRef.current?.noteReasoningStart();
       }
       pendingReasoningRef.current += ev.reasoning;
@@ -565,6 +660,7 @@ export function useChat({
       scheduleFlush();
     }
     if (ev.content) {
+      closeReasoningInterval(); // writing has begun: the thinking interval ends
       streamContentRef.current += ev.content;
       pendingContentRef.current += ev.content;
       setIsThinking(false);
@@ -582,17 +678,19 @@ export function useChat({
     if (ev.usage) {
       // Stored on the message: feeds the next turn's honest ETA baselines
       // (persistence is verbatim, so they accumulate across sessions).
-      const id = assistantIdRef.current;
       if (id) {
         setMessages(prev => prev.map(m => m.id === id ? { ...m, usage: ev.usage } : m));
       }
     }
     if (ev.finishReason === "abort" || ev.finishReason === "error") {
       setStatus(ev.finishReason === "abort" ? "aborted" : "error");
-      setError(ev.finishReason === "error" ? "Generation failed" : null);
+      // The server's real failure detail when it has one; the generic label
+      // only survives when the wire carried nothing truthful (brief
+      // 2026-11-13 §2: never bury the actual reason behind a fixed string).
+      setError(ev.finishReason === "error" ? ev.errorMessage || "Generation failed" : null);
       setIsThinking(false);
     }
-  }, [scheduleFlush, flushPending]);
+  }, [scheduleFlush, flushPending, closeReasoningInterval, fence]);
 
   const runRepairRounds = useCallback(async (
     assistantId: string,
@@ -602,14 +700,22 @@ export function useChat({
     decisionMode: RendererMode | null,
     locate: (content: string) => BrokenFence[],
     stopAfterFirstApply = false,
-  ) => {
+  ): Promise<"clean" | "repaired" | "aborted" | "unrepaired"> => {
+    // F153 (2026-11-24): the TERMINAL-OUTCOME law. Every exit of a repair
+    // round resolves the "Auto-repairing…" badge: clean, applied, aborted,
+    // or — rounds exhausted with fences still broken — an honest terminal
+    // notice. The badge must never keep spinning on a finished turn.
+    const settleBadge = (badge: string | undefined) =>
+      setMessages(prev => prev.map(m =>
+        (m.id === assistantId && (m.fenceRepair !== undefined || badge !== undefined))
+          ? { ...m, fenceRepair: badge } : m));
     for (let attempt = 0; attempt < MAX_FENCE_REPAIRS; attempt++) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) { settleBadge(undefined); return "aborted"; }
       const content = streamContentRef.current;
       const broken = locate(content);
       if (broken.length === 0) {
-        setMessages(prev => prev.map(m => (m.id === assistantId && m.fenceRepair ? { ...m, fenceRepair: undefined } : m)));
-        return;
+        settleBadge(undefined);
+        return "clean";
       }
 
       const lang = broken[0].lang;
@@ -640,17 +746,22 @@ export function useChat({
           controller.signal,
         );
       } catch {
-        return;
+        settleBadge(undefined); // the turn is already ending on its own error
+        return "aborted";
       }
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) { settleBadge(undefined); return "aborted"; }
 
       const corrected = extractFenceBody(reply, lang);
       if (!corrected) continue;
       const repaired = applyFenceRepair(content, broken[0], corrected);
       streamContentRef.current = repaired;
       setMessages(prev => prev.map(m => (m.id === assistantId ? { ...m, content: repaired, fenceRepair: undefined } : m)));
-      if (stopAfterFirstApply) return;
+      if (stopAfterFirstApply) return "repaired";
     }
+    // Rounds exhausted and a fence is still broken: the badge resolves to
+    // an honest terminal notice — the viewer card keeps the exact error.
+    settleBadge("Auto-repair did not produce a valid fence — the viewer shows the exact error.");
+    return "unrepaired";
   }, [model, apiUrl, apiKey]);
 
   // The 3D/CAD runtime-error repair path (requestFenceRepair) was removed
@@ -659,9 +770,7 @@ export function useChat({
   // directive). Streaming-completion auto-repair (runRepairRounds) stays
   // for document fences.
 
-  const send = useCallback(async (text: string, opts: { mode?: ChatMode; attachments?: any[] } = {}) => {
-    if (!text.trim() || sendBusyRef.current) return;
-    sendBusyRef.current = true;
+  const runTurn = useCallback(async (text: string, opts: { mode?: ChatMode; attachments?: any[] } = {}): Promise<void> => {
     // Fold the finished previous turn into the model-facing array before
     // this turn measures tokens or reads the history (the rebuild is lazy so
     // it never races rAF-batched stream deltas).
@@ -711,12 +820,17 @@ export function useChat({
       setReasoningContent("");
       reasoningContentStateRef.current = "";
       reasoningStartRef.current = null;
+      reasoningMsAccumRef.current = 0;
+      reasoningIntervalStartRef.current = null;
       pendingContentRef.current = "";
       pendingReasoningRef.current = "";
       setIsThinking(!!curEffort && curEffort !== "off");
       assistantIdRef.current = assistantMsg.id;
       streamContentRef.current = "";
       decisionModeRef.current = null;
+      // F18: this turn becomes the single current turn. Anything captured from
+      // an earlier turn is now stale and its frames are dropped.
+      const turn = fence.begin(assistantMsg.id);
 
       // Fresh honest tracker seeded with THIS user's measured ETAs.
       progressRef.current = new TurnProgressTracker(computeBaselines(messagesRef.current));
@@ -766,7 +880,10 @@ export function useChat({
       // message is appended to BOTH the UI history and the LLM history.
       const requestHistory = [...llmHistoryRef.current, userMsg];
 
-      await client.chat(
+      // F16 (2026-11-15): `chat()` resolving is NOT proof the turn succeeded.
+      // The stream now settles with an explicit terminal outcome, and this hook
+      // — the owner of persistence, repair and status — must honour it.
+      const settlement = await client.chat(
         {
           messages: requestHistory,
           model,
@@ -788,7 +905,7 @@ export function useChat({
           // converted to this zone (never its own machine zone).
           timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         },
-        (ev) => handleEvent(ev, controller),
+        (ev) => handleEvent(ev, controller, turn),
         controller.signal,
         (headers) => {
           const hdrs = decodeSseHeaders(headers);
@@ -820,10 +937,16 @@ export function useChat({
         },
       );
 
-      // Flush any pending rAF-batched deltas before finalizing.
+      // Flush any pending rAF-batched deltas before finalizing. Close the
+      // reasoning interval FIRST so the final reasoningMs excludes the
+      // finalize bookkeeping itself.
+      closeReasoningInterval();
       flushPending(true);
 
-      if (!controller.signal.aborted) {
+      // F16: never run a repair/continuation round on a turn that failed, was
+      // cancelled or ended mid-tool-round — those turns need a retry, not an
+      // extra model call that "fixes" an answer the human never accepted.
+      if (!controller.signal.aborted && settlement.outcome === "success") {
         const curMode = decisionModeRef.current;
         await runRepairRounds(
           assistantMsg.id,
@@ -838,15 +961,9 @@ export function useChat({
         // Mirroring `messagesRef` would UNDO any compaction.
       }
 
-      if (!controller.signal.aborted) {
-        setMessages(prev => prev.map(m =>
-          m.id === assistantMsg.id ? { ...m, state: "complete", finishedAt: Date.now() } : m
-        ));
-        setStatus("complete");
-        setReasoningContent("");
-        reasoningContentStateRef.current = "";
-        finishProgress("complete");
-      } else {
+      const turnOutcome = settlement.outcome;
+      if (turnOutcome === "cancelled" || controller.signal.aborted) {
+        closeOpenActivities(assistantMsg.id, "cancelled");
         setMessages(prev => prev.map(m =>
           m.id === assistantMsg.id && m.state === "streaming"
             ? { ...m, state: "complete", finishedAt: Date.now() }
@@ -854,17 +971,59 @@ export function useChat({
         ));
         setStatus("aborted");
         finishProgress("aborted");
+      } else if (turnOutcome === "error" || turnOutcome === "incomplete_tool_round") {
+        // F16 law: an errored or orphaned-tool-round turn MUST NOT be recorded
+        // as complete. The partial text the human already saw stays on the
+        // bubble (never erased), but the turn is flagged and its actions close
+        // as interrupted.
+        const reason = settlement.errorMessage
+          || (turnOutcome === "incomplete_tool_round"
+            ? "The model asked to use a tool, but the turn ended before the tool ran."
+            : "Generation failed");
+        closeOpenActivities(assistantMsg.id, "interrupted");
+        setError(reason);
+        setMessages(prev => prev.map(m =>
+          m.id === assistantMsg.id ? { ...m, state: "error", error: reason, finishedAt: Date.now() } : m
+        ));
+        setStatus("error");
+        setReasoningContent("");
+        reasoningContentStateRef.current = "";
+        finishProgress("error");
+      } else {
+        // success, or a truncated answer: partial text is REAL content, so the
+        // bubble stays complete and readable — but a truncation is named, never
+        // presented as a finished answer.
+        // §3 closure safety net: engines close every action, so an entry
+        // still open here means its terminal frame never arrived.
+        closeOpenActivities(assistantMsg.id, "interrupted");
+        setMessages(prev => prev.map(m =>
+          m.id === assistantMsg.id ? { ...m, state: "complete", finishedAt: Date.now() } : m
+        ));
+        if (turnOutcome === "truncated") {
+          setError("The model stopped before finishing the answer. The text above is what it managed to write.");
+          setStatus("error");
+          finishProgress("error");
+        } else {
+          setStatus("complete");
+          finishProgress("complete");
+        }
+        setReasoningContent("");
+        reasoningContentStateRef.current = "";
       }
     } catch (e: any) {
       if (e?.name !== "AbortError") {
         const msg = e?.message ?? "Generation failed";
         setError(msg);
+        closeReasoningInterval();
+        if (assistantId) closeOpenActivities(assistantId, "interrupted");
         setMessages(prev => prev.map(m =>
           m.id === assistantId ? { ...m, state: "error", error: msg } : m
         ));
         setStatus("error");
         finishProgress("error");
       } else {
+        closeReasoningInterval();
+        if (assistantId) closeOpenActivities(assistantId, "cancelled");
         finishProgress("aborted");
       }
       setReasoningContent("");
@@ -881,14 +1040,38 @@ export function useChat({
       setStatus(prev => (prev === "streaming" ? "complete" : prev));
     }
   }, [model, apiUrl, apiKey, handleEvent, runRepairRounds, flushPending,
-      flushProgress, stopProgressTick, finishProgress, compact, materializeLlmHistory]);
+      flushProgress, stopProgressTick, finishProgress, compact, materializeLlmHistory,
+      closeReasoningInterval, closeOpenActivities]);
+
+  const send = useCallback((text: string, opts: { mode?: ChatMode; attachments?: any[] } = {}): Promise<boolean> => {
+    // F153 (2026-11-24): the composerGate acceptance law — a turn exists with
+    // text OR ready evidence. A ready file with no typed text is a complete
+    // request (the model's task is to read it). A REFUSED send (busy, nothing
+    // sendable) answers false and the composer leaves the draft and tray
+    // untouched: previously this guard silently returned on an attachment-only
+    // send while ChatInput had already emptied the tray — the ready file was
+    // destroyed and no request was ever made.
+    if (sendBusyRef.current) return Promise.resolve(false);
+    if (!acceptsTurn({ text, attachments: opts.attachments ?? [] })) return Promise.resolve(false);
+    sendBusyRef.current = true;
+    // ACCEPTANCE resolves at turn START (2026-12-09): the turn body commits
+    // synchronously inside runTurn (bubbles, status, fence, abort controller),
+    // and the stream, repair and settlement continue UNAWAITED behind it — the
+    // law the repair suite pins. The composer's draft clear therefore fires
+    // while the turn streams, not after the whole turn ends; runTurn's finally
+    // releases the busy lock and carries the outcome through status/error.
+    void runTurn(text, opts);
+    return Promise.resolve(true);
+  }, [runTurn]);
 
   const stop = useCallback(() => {
     const id = assistantIdRef.current;
     abortRef.current?.abort();
     abortRef.current = null;
+    closeReasoningInterval();
     flushPending(true);
     if (id) {
+      closeOpenActivities(id, "cancelled");
       setMessages(prev => prev.map(m =>
         m.id === id && m.state === "streaming"
           ? { ...m, state: "complete", finishedAt: Date.now() }
@@ -899,46 +1082,61 @@ export function useChat({
     setError(null);
     setIsThinking(false);
     finishProgress("aborted");
-  }, [flushPending, finishProgress]);
+  }, [flushPending, finishProgress, closeReasoningInterval, closeOpenActivities]);
 
   const retry = useCallback(() => {
-    if (lastInputRef.current) {
-      releaseCompactOwnership(); // I28: the rewind invalidates any in-flight fold
-      const { text, mode, attachments } = lastInputRef.current;
-      // Compute the filtered history synchronously from messagesRef (kept
-      // current by the render-time sync) — the rewind below must see it
-      // BEFORE send() starts, which an updater-form setMessages cannot
-      // guarantee.
-      const prev = messagesRef.current;
-      const reversed = [...prev].reverse();
-      const idx = reversed.findIndex(m => m.role === "assistant");
-      if (idx >= 0) {
-        const removeId = reversed[idx].id;
-        const filtered = prev.filter(m => m.id !== removeId);
-        messagesRef.current = filtered;
-        setMessages(filtered);
-        // Rewind the model-facing history in lockstep with the UI. Normally
-        // the retried turn still lives inside a PENDING rebuild: rolling
-        // back to that base drops BOTH the old reply and the user message
-        // being re-sent — send() appends the fresh user message itself.
-        const p = llmPendingRef.current;
-        if (p) {
-          llmPendingRef.current = null;
-          llmHistoryRef.current = p.base;
-        } else {
-          // No rebuild pending (e.g. a manual /compact ran after that
-          // turn): drop the retried reply by id. A compacted replacement
-          // array carries synthetic ids, so it is left untouched by design.
-          llmHistoryRef.current = llmHistoryRef.current.filter(m => m.id !== removeId);
-        }
+    if (!lastInputRef.current) return;
+    // F153: rewind + accepted resend is ONE operation. If the send owner
+    // would refuse — a turn is generating, or nothing is sendable — retry
+    // does NOTHING: the histories stay exactly as they were. (Previously
+    // the rewind ran first and the silent send rejection left the
+    // conversation rewound with nothing re-sent.)
+    if (sendBusyRef.current) return;
+    const { text, mode, attachments } = lastInputRef.current;
+    if (!acceptsTurn({ text, attachments: attachments as Attachment[] })) return;
+    releaseCompactOwnership(); // I28: the rewind invalidates any in-flight fold
+    // Compute the filtered history synchronously from messagesRef (kept
+    // current by the render-time sync) — the rewind below must see it
+    // BEFORE send() starts, which an updater-form setMessages cannot
+    // guarantee.
+    const { filtered, removedIds } = retryRewind(messagesRef.current);
+    if (removedIds.length) {
+      messagesRef.current = filtered;
+      setMessages(filtered);
+      // Rewind the model-facing history in lockstep with the UI. Normally
+      // the retried turn still lives inside a PENDING rebuild: rolling
+      // back to that base drops BOTH the old reply and the user message
+      // being re-sent — send() appends the fresh user message itself.
+      const p = llmPendingRef.current;
+      if (p) {
+        llmPendingRef.current = null;
+        llmHistoryRef.current = p.base;
+      } else {
+        // No rebuild pending (e.g. a manual /compact ran after that
+        // turn): drop the retried reply AND its user prompt by id — the
+        // F153 single-use law; send() appends the fresh user message. A
+        // compacted replacement array carries synthetic ids, so it is
+        // left untouched by design.
+        const kill = new Set(removedIds);
+        llmHistoryRef.current = llmHistoryRef.current.filter(m => !kill.has(m.id));
       }
-      setError(null);
-      send(text, { mode, attachments });
     }
+    setError(null);
+    send(text, { mode, attachments });
   }, [send, releaseCompactOwnership]);
 
   const edit = useCallback((id: string, newContent: string) => {
+    // F153: validate BEFORE touching history. An empty edit is not an edit
+    // (acceptsEdit), and an edit while a turn is generating is refused -
+    // previously both truncated the histories, and the refused resend
+    // destroyed the conversation with nothing sent in its place.
+    if (!acceptsEdit(newContent) || sendBusyRef.current) return;
     releaseCompactOwnership(); // I28: rewinding invalidates an in-flight fold
+    // Capture the generation AFTER this edit-s bump: a chat switch
+    // (load/clear) between now and the deferred resend bumps it again, and
+    // the resend belongs to the chat that ASKED for the edit - never to
+    // whatever chat is open when the timeout fires.
+    const gen = historyGenRef.current;
     abortRef.current?.abort();
     abortRef.current = null;
 
@@ -959,7 +1157,12 @@ export function useChat({
     lastInputRef.current = { text: newContent, mode: resend.mode, attachments: resend.attachments };
     setMessages(filtered);
     setStatus("complete");
-    setTimeout(() => send(newContent, resend), 0);
+    setTimeout(() => {
+      // F153: a chat switch (load/clear) between the edit and its deferred
+      // resend bumps the generation - the resend belongs to the chat that
+      // asked for the edit, never to whatever chat is open now.
+      if (historyGenRef.current === gen) send(newContent, resend);
+    }, 0);
   }, [send, releaseCompactOwnership]);
 
   return {

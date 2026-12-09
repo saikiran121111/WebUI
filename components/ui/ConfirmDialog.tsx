@@ -32,22 +32,22 @@ export default function ConfirmDialog({
           aria-modal="true"
           aria-label={title}
         >
-          <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onCancel} />
+          <div className="absolute inset-0 bg-[color:var(--theme-overlay)] backdrop-blur-sm" onClick={onCancel} />
           <motion.div
             initial={{ opacity: 0, scale: 0.95, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 8 }}
             transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
             className="surface-glass relative z-10 w-[340px] rounded-2xl
-              border-[rgba(255,255,255,0.15)] shadow-2xl p-5 space-y-4"
+              border-[color:var(--theme-border-strong)] shadow-2xl p-5 space-y-4"
           >
-            <h3 className="text-[15px] font-semibold text-white/95">{title}</h3>
-            <p className="text-sm text-white/55 leading-relaxed">{message}</p>
+            <h3 className="text-[15px] font-semibold text-[color:var(--theme-text)]">{title}</h3>
+            <p className="text-sm text-[color:var(--theme-muted)] leading-relaxed">{message}</p>
             <div className="flex justify-end gap-2 pt-1">
               <button
                 onClick={onCancel}
-                className="px-4 py-1.5 rounded-lg text-sm font-medium text-white/70
-                  hover:bg-white/[0.06] transition-colors duration-[120ms]"
+                className="px-4 py-1.5 rounded-lg text-sm font-medium text-[color:var(--theme-muted)]
+                  hover:bg-[color:var(--theme-hover)] hover:text-[color:var(--theme-text)] transition-colors duration-[120ms]"
               >
                 {cancelLabel}
               </button>
@@ -57,8 +57,8 @@ export default function ConfirmDialog({
                 className={cn(
                   "px-4 py-1.5 rounded-lg text-sm font-medium transition-colors duration-[120ms]",
                   danger
-                    ? "bg-white text-black hover:bg-white/90"
-                    : "bg-white/[0.15] hover:bg-white/[0.25] text-white/90",
+                    ? "bg-[color:var(--theme-text)] text-[color:var(--theme-workspace)]"
+                    : "bg-[color:var(--bg-active)] hover:bg-[color:var(--theme-surface-3)] text-[color:var(--theme-text)]",
                 )}
               >
                 {confirmLabel}

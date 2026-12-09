@@ -151,7 +151,37 @@ export interface EvidencePassage {
   title: string;
   domain: string;
   publishedAt?: string;
+  /**
+   * §5f (2026-11-13 brief) time-kind law: "Separate publication, update,
+   * observation, fetch, and claim-validity times." This is the page's
+   * declared UPDATE kind — its OWN slot, never a second publication stamp
+   * and never copied from `publishedAt`. Freshness BAND satisfaction may
+   * ride it (planner-law `stampWithinBand`); RANK never does (freshness.ts
+   * §11.10 stays publication-kind). Absent when the page declared no
+   * update time — never inferred.
+   */
+  modifiedAt?: string;
   passageText: string;
+  /**
+   * §5c (2026-11-13 brief) irreversibility law: when fetch-side segment
+   * filtering narrows `passageText`, the COMPLETE pre-filter passage bytes
+   * are preserved here — source text stays addressable (with the passage's
+   * own url), so "the page was inspected" remains honest even for facts
+   * phrased in synonyms the lexical filter could not see. Absent whenever
+   * filtering did not mutate the passage (no-copy-on-unchanged law); the
+   * FIRST original wins across repeated filter passes.
+   */
+  originalPassageText?: string;
+  /**
+   * F06 (2026-11-16 brief): a backup copy nobody reads is not evidence
+   * access. These are the [start, end) spans of the KEPT blocks inside the
+   * LF-normalized canonical bytes (`originalPassageText`, CRLF folded), in
+   * document order and non-overlapping - so the removed text is exactly
+   * their complement and a consumer can recover an omitted block by
+   * address instead of re-fetching or re-guessing. Absent whenever no
+   * filter pass mutated this passage (no-copy-on-unchanged law).
+   */
+  filterKeptRanges?: Array<[number, number]>;
   bm25Score: number;
 }
 
@@ -202,6 +232,14 @@ export interface EvidencePacket {
   title: string;
   domain: string;
   publishedAt?: string;
+  /**
+   * §5f (2026-11-13 brief) time-kind law: the document's declared UPDATE
+   * stamp in its own slot (see EvidencePassage.modifiedAt). Merged once by
+   * the tier that fetched the body (extractor `applyDeclaredTimes`), then
+   * inherited by reranker's flattened passages. The publication kind
+   * (`publishedAt`) is NEVER overwritten from it.
+   */
+  modifiedAt?: string;
   extraction: "direct" | "jina-fallback" | "snippet-only";
   passages: EvidencePassage[];
   /**

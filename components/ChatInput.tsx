@@ -1,16 +1,19 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Send, Paperclip, X, StopCircle, SlidersHorizontal, Loader2, AlertCircle, Check, Blocks, ChevronDown, Plus, Mic, AudioWaveform, Sparkles, CornerDownLeft } from "lucide-react";
+import { Paperclip, X, StopCircle, SlidersHorizontal, Loader2, AlertCircle, Check, Blocks, ChevronDown, Plus, Mic, AudioWaveform, Sparkles, ArrowUp, RotateCw } from "lucide-react";
 import type { Attachment } from "../lib/types";
 import type { EffortLevel } from "../lib/types";
 import type { SkillRecord } from "../lib/skills/types";
 import { meterText, meterTooltip, type TokenMeterSnapshot } from "../lib/chat/tokenMeter";
+import { canRemove, canRetry, canSend, chipPhase, composerPhase } from "../lib/chat/composerGate";
 import { fetchSkills } from "../lib/skills/client-cache";
 import { validateAttachment, processAttachment, ACCEPT_EXTENSIONS } from "../lib/files";
 import SkillsModal from "./SkillsModal";
 import { cn } from "../lib/utils";
 import { RUKE_OPEN_ANNOTATION_EVENT } from "../lib/browser-client/browserClient";
+import { RUKE_COMPOSER_PREFILL_EVENT } from "../lib/chat/composerPrefill";
+import "../styles/composer.css";
 import pLimit from "p-limit";
 
 /**
@@ -26,11 +29,12 @@ const EFFORT_LABEL: Record<EffortLevel, string> = {
 };
 
 interface ChatInputProps {
-  onSend: (text: string, attachments: Attachment[]) => void;
+  /** Returns ACCEPTANCE: true = the turn started, false = the send owner
+   *  refused (busy, nothing sendable). The draft and tray clear only on
+   *  acceptance (F153) — a refused send leaves both exactly as they were. */
+  onSend: (text: string, attachments: Attachment[]) => boolean | Promise<boolean>;
   onStop: () => void;
   isLoading: boolean;
-  isThinking: boolean;
-  reasoningContent: string;
   effort: EffortLevel;
   onEffortChange: (effort: EffortLevel) => void;
   isResearchMode: boolean;
@@ -52,12 +56,13 @@ interface ChatInputProps {
 }
 
 /**
- * RUKE composer — one elevated glass surface. All control slots keep a fixed
+ * RUKE composer — one flat token shell (styles/composer.css carries the V7
+ * .composer / .true-home-composer laws). All control slots keep a fixed
  * footprint so the layout never shifts while typing / streaming / loading;
  * the input grows with content up to a max height, then scrolls internally.
  */
 export default function ChatInput({
-  onSend, onStop, isLoading, isThinking, reasoningContent,
+  onSend, onStop, isLoading,
   effort, onEffortChange, isResearchMode, onModeToggle,
   onAttachmentsChange, onCompactCommand, variant = "bar", tokenMeter,
 }: ChatInputProps) {
@@ -76,6 +81,10 @@ export default function ChatInput({
   // I15c: in-flight read per attachment id (queued or running) so removing
   // the chip aborts the work instead of letting it finish for nothing.
   const attachAborts = useRef<Map<string, AbortController>>(new Map());
+  // B11: the picked File behind each attachment id — a failed read is
+  // RETRYABLE, and the browser gives no way back to the File once the
+  // picker closes, so the reference is retained here for the chip's Retry.
+  const attachFiles = useRef<Map<string, File>>(new Map());
 
   // Shared cross-component cache with in-flight dedup: the hero + bar
   // instances (and their remounts on view swaps) used to fire 2–4 identical
@@ -147,15 +156,33 @@ export default function ChatInput({
     return () => document.removeEventListener(RUKE_OPEN_ANNOTATION_EVENT, onAnnotation);
   }, []);
 
+  // V7 true-home quiet-actions (suggestion chips): removed from the landing
+  // on 2026-12-09 per user request ("will add later") — the listener stays
+  // so re-adding the chips only needs the page.tsx markup back. The chip
+  // text REPLACES the draft (the hero state is a fresh chat) and the caret
+  // lands in the textarea.
+  useEffect(() => {
+    const onPrefill = (ev: Event) => {
+      const text = (ev as CustomEvent).detail?.text;
+      if (typeof text !== "string" || !text) return;
+      setValue(text);
+      setTimeout(() => textareaRef.current?.focus(), 0);
+    };
+    document.addEventListener(RUKE_COMPOSER_PREFILL_EVENT, onPrefill);
+    return () => document.removeEventListener(RUKE_COMPOSER_PREFILL_EVENT, onPrefill);
+  }, []);
+
   const isHero = variant === "hero";
 
   // Grow the textarea with content, capped — then it scrolls internally so
   // the composer's footprint (and the app) never gets pushed out of place.
+  // Caps match composer.css max-heights (hero 145, bar 112) so JS never
+  // fights the CSS.
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = Math.min(el.scrollHeight, isHero ? 180 : 160) + "px";
+    el.style.height = Math.min(el.scrollHeight, isHero ? 145 : 112) + "px";
   }, [value, isHero]);
 
   const handleDragEnter = useCallback((e: React.DragEvent) => {
@@ -202,13 +229,40 @@ export default function ChatInput({
     // The read is bound to an AbortController: removing the chip (or a
     // future cancel affordance) stops the server-side extraction mid-grind.
     for (const { att, file } of accepted) {
+      attachFiles.current.set(att.id, file);
       const ctrl = new AbortController();
       attachAborts.current.set(att.id, ctrl);
-      void readLimit(() => processAttachment(file, att, ctrl.signal))
+      void readLimit(() => {
+        // F91 (2026-11-23): "Queued" is the readLimit queue; the moment a slot
+        // opens the read is LIVE, and the chipPhase law (composerGate) says the
+        // chip shows "Reading…" for that window. The F91 browser rows grade the
+        // handoff milestones queued -> processing -> ready, so the chip must
+        // carry the processing phase the whole time the server read runs —
+        // a chip stuck at "Queued" through a 36 s GPU handoff shows the user
+        // a queue state for work that is already on the slot.
+        updateAttachment(att.id, { ...att, status: "processing" });
+        return processAttachment(file, att, ctrl.signal);
+      })
         .then(next => updateAttachment(att.id, next))
         .finally(() => attachAborts.current.delete(att.id));
     }
   }, [onAttachmentsChange, updateAttachment]);
+
+  // B11 Retry: re-run the read of a failed attachment with its retained File.
+  // The chip moves back to "processing" — which closes the Send gate again,
+  // so a retry can never race a send over evidence that is mid-flight.
+  const retryAttachment = useCallback((id: string) => {
+    const file = attachFiles.current.get(id);
+    const target = attachments.find(a => a.id === id);
+    if (!file || !target || !canRetry(target)) return;
+    const base: Attachment = { ...target, status: "processing", error: undefined };
+    updateAttachment(id, base);
+    const ctrl = new AbortController();
+    attachAborts.current.set(id, ctrl);
+    void readLimit(() => processAttachment(file, base, ctrl.signal))
+      .then(next => updateAttachment(id, next))
+      .finally(() => attachAborts.current.delete(id));
+  }, [attachments, updateAttachment]);
 
   const handlePaste = useCallback((e: React.ClipboardEvent) => {
     const imgs = Array.from(e.clipboardData.items)
@@ -217,13 +271,27 @@ export default function ChatInput({
     if (imgs.length) { e.preventDefault(); addFiles(imgs); }
   }, [addFiles]);
 
-  const stillReading = attachments.some(a => a.status === "pending" || a.status === "processing");
+  // B11: every send decision is the pure gate (lib/chat/composerGate) —
+  // Send disabled while a file is being read (on scanned PDFs/audio that
+  // window is the exclusive Strata handoff: unload, process, persist
+  // evidence, restore the model); Send enables when the extract response
+  // lands "ready" = evidence persisted AND restoration done (B10), never
+  // by polling. A closed gate leaves the draft UNTOUCHED: the textarea is
+  // never disabled and a swallowed Enter edits nothing.
+  const gate = { text: value, attachments, isLoading };
+  const phase = composerPhase(gate);
+  const anyFailed = attachments.some(a => a.status === "error");
+  const sendTitle = phase === "reading"
+    ? "Reading attached files…"
+    : anyFailed
+      ? "A file failed to read — Retry or Remove it"
+      : "Send";
 
   const handleSend = useCallback(() => {
     const trimmed = value.trim();
-    // Attachments must finish being read first — sending early would ship a
-    // file the model never got to see.
-    if (!trimmed || isLoading || stillReading) return;
+    // The gate: content, no attachment mid-read, no turn generating, no
+    // failed chip in the tray. Closed = silent no-op, draft preserved.
+    if (!canSend({ text: value, attachments, isLoading })) return;
     // `/compact` is a local command, not a prompt for the model.
     if (/^\/compact\s*$/i.test(trimmed)) {
       onCompactCommand?.();
@@ -231,16 +299,25 @@ export default function ChatInput({
       setTimeout(() => textareaRef.current?.focus(), 0);
       return;
     }
-    onSend(trimmed, attachments.filter(a => a.status === "ready"));
-    setValue("");
-    // Failed attachments stay in the tray so the reason is still visible.
-    setAttachments(prev => {
-      const kept = prev.filter(a => a.status === "error");
-      onAttachmentsChange(kept);
-      return kept;
-    });
-    setTimeout(() => textareaRef.current?.focus(), 0);
-  }, [value, isLoading, stillReading, attachments, onSend, onAttachmentsChange, onCompactCommand]);
+    const ready = attachments.filter(a => a.status === "ready");
+    // F153 (2026-11-24): clear ONLY on acceptance. The send owner answers
+    // true when the turn started and false when it refused (busy); a refused
+    // send leaves the draft and tray EXACTLY as they were. Previously the
+    // tray emptied before the owner ran, and an attachment-only send — which
+    // the gate opens — was silently dropped: the ready file was destroyed
+    // and nothing was asked.
+    const clear = () => {
+      setValue("");
+      // The gate only opens with EVERY attachment ready, so the tray empties.
+      for (const a of attachments) attachFiles.current.delete(a.id);
+      setAttachments([]);
+      onAttachmentsChange([]);
+      setTimeout(() => textareaRef.current?.focus(), 0);
+    };
+    const result = onSend(trimmed, ready);
+    if (result instanceof Promise) void result.then(accepted => { if (accepted) clear(); });
+    else if (result) clear();
+  }, [value, isLoading, attachments, onSend, onAttachmentsChange, onCompactCommand]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     const menuOpen = slashCandidates.length > 0 && !slashDismissed;
@@ -270,34 +347,32 @@ export default function ChatInput({
     // ffmpeg/whisper stop for a file nobody asked for anymore.
     attachAborts.current.get(id)?.abort();
     attachAborts.current.delete(id);
+    attachFiles.current.delete(id);
     setAttachments(prev => { const u = prev.filter(a => a.id !== id); onAttachmentsChange(u); return u; });
   }, [onAttachmentsChange]);
 
   const hasContent = value.trim().length > 0 || attachments.length > 0;
 
-  const canSend = hasContent && !stillReading && !isLoading;
+  const sendable = canSend(gate);
 
   // Shared "+" popover (hero and bar): files, skills, plugins (inert).
+  // skills.spec pins this entry: button [aria-label="Add"] → menuitem "Skills".
+  // Row metrics come from composer.css (.composer-menu, V7 menu law).
   const renderPlusMenu = () => (
     <div role="menu" onClick={e => e.stopPropagation()}
-      className="absolute bottom-11 left-0 z-30 w-48 py-1 rounded-xl
-        bg-[#1d1d1d] border border-[rgba(255,255,255,0.15)]
-        backdrop-blur-md shadow-xl shadow-black/40"
+      className="composer-menu absolute bottom-11 left-0 z-30 w-48 py-1"
     >
       <button role="menuitem"
-        onClick={() => { setPlusOpen(false); fileInputRef.current?.click(); }}
-        className="w-full flex items-center gap-2.5 px-3 py-1.5 text-xs text-white/70 hover:bg-white/[0.05] hover:text-white/95">
-        <Paperclip className="w-3.5 h-3.5 text-white/40" /> Add files or photos
+        onClick={() => { setPlusOpen(false); fileInputRef.current?.click(); }}>
+        <Paperclip className="ui-icon" /> Add files or photos
       </button>
       <button role="menuitem"
-        onClick={() => { setPlusOpen(false); setShowSkillsModal(true); }}
-        className="w-full flex items-center gap-2.5 px-3 py-1.5 text-xs text-white/70 hover:bg-white/[0.05] hover:text-white/95">
-        <Blocks className="w-3.5 h-3.5 text-white/40" /> Skills
+        onClick={() => { setPlusOpen(false); setShowSkillsModal(true); }}>
+        <Blocks className="ui-icon" /> Skills
       </button>
       {/* Placeholder — Plugins are not implemented yet. */}
-      <button role="menuitem" disabled title="Plugins — coming soon"
-        className="w-full flex items-center gap-2.5 px-3 py-1.5 text-xs text-white/30 cursor-default">
-        <Sparkles className="w-3.5 h-3.5 text-white/30" /> Plugins
+      <button role="menuitem" disabled title="Plugins — coming soon">
+        <Sparkles className="ui-icon" /> Plugins
       </button>
     </div>
   );
@@ -311,7 +386,7 @@ export default function ChatInput({
       {isDragging && (
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}
           className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center">
-          <div className="px-10 py-5 rounded-2xl bg-[#1d1d1d] border border-[rgba(255,255,255,0.15)] text-white/90 text-base font-medium">
+          <div className="px-10 py-5 rounded-2xl bg-[var(--theme-panel-2)] border border-[var(--theme-border)] text-[var(--theme-text)] text-base font-medium">
             Drop files to attach
           </div>
         </motion.div>
@@ -324,51 +399,61 @@ export default function ChatInput({
       {attachments.length > 0 && (
         <div className="max-w-3xl mx-auto mb-2 px-4">
           <div className="flex flex-wrap gap-2">
-            {attachments.map(att => (
+            {attachments.map(att => { const chip = chipPhase(att); return (
               <div key={att.id} data-testid="attachment-chip" data-status={att.status}
                 title={att.error ?? att.name}
                 className={cn(
                   "flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors duration-[120ms]",
                   att.status === "error"
-                    ? "bg-white/[0.04] border-[rgba(255,255,255,0.15)]"
-                    : "bg-white/[0.05] border-[rgba(255,255,255,0.09)]",
+                    ? "bg-[var(--theme-surface)] border-[var(--theme-border-strong)]"
+                    : "bg-[var(--theme-surface-2)] border-[var(--theme-border)]",
                 )}>
                 <AttachmentStatusIcon status={att.status} />
-                <span className={cn("max-w-40 truncate", att.status === "error" ? "text-white/70" : "text-white/60")}>
+                <span className="max-w-40 truncate text-[var(--theme-text-soft)]">
                   {att.name}
                 </span>
-                <span className="text-white/25 text-[10px]">{(att.size / 1024).toFixed(0)}K</span>
+                {/* B11 "phases shown": the visible read phase of this chip. */}
+                {chip.label && (
+                  <span data-testid="chip-phase"
+                    className="text-[var(--theme-muted)] text-[10px] whitespace-nowrap">
+                    {chip.label}
+                  </span>
+                )}
+                <span className="text-[var(--theme-muted-2)] text-[10px]">{(att.size / 1024).toFixed(0)}K</span>
                 {att.indexed && (
                   <span data-testid="indexed-badge"
-                    className="px-1.5 py-0.5 rounded bg-white/[0.07] border border-[rgba(255,255,255,0.12)] text-white/50 text-[10px] whitespace-nowrap">
+                    className="px-1.5 py-0.5 rounded bg-[var(--theme-surface-3)] border border-[var(--theme-border)] text-[var(--theme-muted-2)] text-[10px] whitespace-nowrap">
                     indexed · {att.chunkCount ?? 0} chunks
                   </span>
                 )}
-                <button onClick={() => removeAttachment(att.id)}
-                  className="p-0.5 rounded hover:bg-white/10 text-white/40 hover:text-white/70 transition-colors duration-[120ms]"
-                  aria-label={`Remove ${att.name}`}>
-                  <X className="w-3 h-3" />
-                </button>
+                {canRetry(att) && (
+                  <button onClick={() => retryAttachment(att.id)}
+                    className="p-0.5 rounded text-[var(--theme-muted)] hover:bg-[var(--theme-hover)] hover:text-[var(--theme-text-soft)] transition-colors duration-[120ms]"
+                    aria-label={`Retry reading ${att.name}`} title={att.error ?? "Retry"}>
+                    <RotateCw className="w-3 h-3" />
+                  </button>
+                )}
+                {canRemove(att) && (
+                  <button onClick={() => removeAttachment(att.id)}
+                    className="p-0.5 rounded text-[var(--theme-muted)] hover:bg-[var(--theme-hover)] hover:text-[var(--theme-text-soft)] transition-colors duration-[120ms]"
+                    aria-label={`Remove ${att.name}`}>
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
               </div>
-            ))}
+            ); })}
           </div>
         </div>
       )}
 
       <div className={cn("max-w-3xl mx-auto", isHero ? "px-0" : "px-4 pb-4")}>
-        <div className={cn(
-          "surface-glass relative rounded-2xl transition-[border-color,background-color] duration-[150ms]",
-          isHero ? "shadow-lg shadow-black/30" : "shadow-md shadow-black/25",
-          "focus-within:border-[rgba(255,255,255,0.2)]",
-        )}>
+        <div className={cn("relative", isHero ? "true-home-composer" : "composer")}>
           {slashCandidates.length > 0 && !slashDismissed && (
             <div
               data-testid="slash-skill-menu"
-              className="absolute bottom-full left-0 right-0 mb-2 z-30 py-1 rounded-xl
-                bg-[#1d1d1d] border border-[rgba(255,255,255,0.15)]
-                backdrop-blur-md shadow-xl shadow-black/40"
+              className="composer-menu absolute bottom-full left-0 right-0 mb-2 z-30 py-1"
             >
-              <div className="px-3 py-1.5 text-[10px] text-white/30 uppercase tracking-widest font-medium">
+              <div className="px-3 py-1.5 text-[10px] text-[var(--theme-muted-2)] uppercase tracking-widest font-medium">
                 Skills — Enter or Tab to insert
               </div>
               {slashCandidates.map((s, i) => (
@@ -378,25 +463,18 @@ export default function ChatInput({
                   className={cn(
                     "w-full text-left px-3 py-1.5 text-xs transition-colors duration-[120ms] flex items-center gap-2",
                     i === Math.min(slashIndex, slashCandidates.length - 1)
-                      ? "bg-white/[0.08] text-white/90"
-                      : "text-white/55 hover:bg-white/[0.04]",
+                      ? "bg-[var(--theme-hover)] text-[var(--theme-text)]"
+                      : "text-[var(--theme-muted)]",
                   )}
                 >
-                  <span className="font-mono text-white/80">/{s.skillName}</span>
+                  <span className="font-mono text-[var(--theme-text-soft)]">/{s.skillName}</span>
                   {s.autoUse && (
-                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-white/[0.09] text-white/50">
+                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-[var(--theme-surface-3)] text-[var(--theme-muted-2)]">
                       auto
                     </span>
                   )}
                 </button>
               ))}
-            </div>
-          )}
-
-          {(isThinking || reasoningContent) && (
-            <div className="px-3.5 pt-2.5 flex items-center gap-2 text-[11px] text-white/45">
-              <div className="w-1.5 h-1.5 rounded-full bg-white/50 animate-pulse" />
-              <span>Reasoning…</span>
             </div>
           )}
 
@@ -409,56 +487,38 @@ export default function ChatInput({
               placeholder={isHero ? "How can I help you today?" : "Reply"}
               rows={1}
               aria-label="Message Ruke"
-              className={cn(
-                "flex-1 bg-transparent text-white/90 placeholder-white/30 text-[15px] leading-relaxed outline-none resize-none",
-                isHero ? "px-4 py-4 min-h-[52px] max-h-[180px]" : "px-3.5 py-3 min-h-[44px] max-h-[160px]",
-              )}
             />
 
-            {/* Bar variant: single send affordance — the return-arrow glyph
+            {/* Bar variant: single send affordance — the up-arrow glyph
                 doubles as the send button (Enter sends too). Stable footprint. */}
-            {!isHero && (
-            <div className="pb-2 pr-2">
-              {isLoading ? (
-                <button onClick={onStop}
-                  className="w-7 h-7 rounded-md text-white/70 hover:text-white hover:bg-white/[0.06] transition-colors duration-[120ms] flex items-center justify-center"
-                  aria-label="Stop generating">
-                  <StopCircle className="w-4 h-4" />
-                </button>
-              ) : (
-                <button onClick={handleSend} data-testid="send-button"
-                  disabled={!canSend}
-                  title={stillReading ? "Reading attached files…" : "Send (Enter)"}
-                  className={cn(
-                    "w-7 h-7 rounded-md transition-colors duration-[120ms] flex items-center justify-center",
-                    canSend
-                      ? "text-white/90 hover:text-white hover:bg-white/[0.06]"
-                      : "text-white/55 cursor-default",
-                  )}
-                  aria-label="Send message">
-                  <CornerDownLeft className="w-[18px] h-[18px]" />
-                </button>
-              )}
-            </div>
-            )}
+            {!isHero && (isLoading ? (
+              <button onClick={onStop}
+                className="send"
+                aria-label="Stop generating">
+                <StopCircle className="ui-icon" />
+              </button>
+            ) : (
+              <button onClick={handleSend} data-testid="send-button"
+                disabled={!sendable}
+                title={sendTitle === "Send" ? "Send (Enter)" : sendTitle}
+                className="send"
+                aria-label="Send message">
+                <ArrowUp className="ui-icon" />
+              </button>
+            ))}
           </div>
 
           {/* Hero variant bottom row: "+" popover on the left, send/stop and
               inert voice placeholders on the right. */}
           {isHero && (
-            <div className="flex items-center justify-between px-3 pb-3">
+            <div className="home-composer-bottom justify-between">
               <div className="relative" ref={plusRef}>
                 <button
                   onClick={() => setPlusOpen(v => !v)}
-                  className={cn(
-                    "w-8 h-8 rounded-full border flex items-center justify-center transition-colors duration-[120ms]",
-                    plusOpen
-                      ? "border-white/30 bg-white/[0.08] text-white/90"
-                      : "border-[rgba(255,255,255,0.18)] text-white/55 hover:text-white/90 hover:bg-white/[0.05]",
-                  )}
+                  className="home-round-action"
                   aria-label="Add" aria-haspopup="menu" aria-expanded={plusOpen}
                 >
-                  <Plus className="w-4 h-4" />
+                  <Plus className="ui-icon w-4 h-4" />
                 </button>
                 {plusOpen && renderPlusMenu()}
               </div>
@@ -466,37 +526,32 @@ export default function ChatInput({
               <div className="flex items-center gap-1">
                 {isLoading ? (
                   <button onClick={onStop}
-                    className="w-8 h-8 rounded-lg text-white/70 hover:text-white hover:bg-white/[0.06] transition-colors duration-[120ms] flex items-center justify-center"
+                    className="send"
                     aria-label="Stop generating">
-                    <StopCircle className="w-4 h-4" />
+                    <StopCircle className="ui-icon" />
                   </button>
                 ) : hasContent ? (
                   <button onClick={handleSend} data-testid="send-button"
-                    disabled={!canSend}
-                    title={stillReading ? "Reading attached files…" : "Send"}
-                    className={cn(
-                      "w-8 h-8 rounded-lg transition-all duration-[120ms] flex items-center justify-center",
-                      canSend
-                        ? "bg-white text-black hover:bg-white/90"
-                        : "bg-white/[0.07] text-white/25 cursor-default",
-                    )}
+                    disabled={!sendable}
+                    title={sendTitle}
+                    className="send"
                     aria-label="Send message">
-                    <Send className="w-4 h-4" />
+                    <ArrowUp className="ui-icon" />
                   </button>
                 ) : null}
 
                 {/* Voice controls — inert placeholders until a speech backend
                     is wired up; kept visible to match the target layout. */}
                 <button disabled
-                  className="flex items-center h-8 px-1.5 rounded-lg text-white/30 cursor-default"
+                  className="home-inline-action icon-pair"
                   aria-label="Voice input" title="Voice input — coming soon">
-                  <Mic className="w-4 h-4" />
-                  <ChevronDown className="w-3 h-3 ml-0.5" />
+                  <Mic className="ui-icon w-4 h-4" />
+                  <ChevronDown className="w-3 h-3" />
                 </button>
                 <button disabled
-                  className="w-8 h-8 rounded-lg text-white/30 flex items-center justify-center cursor-default"
+                  className="home-inline-action"
                   aria-label="Voice settings" title="Dictation — coming soon">
-                  <AudioWaveform className="w-4 h-4" />
+                  <AudioWaveform className="ui-icon w-4 h-4" />
                 </button>
               </div>
             </div>
@@ -504,32 +559,33 @@ export default function ChatInput({
 
         </div>
 
-        {/* Bar meta row (outside the glass surface): add/voice cluster on the
-            left, safety note centered, model / effort / mode on the right.
-            Model and mode are inert placeholders until wired up. */}
+        {/* Bar meta row (below the shell): add/voice cluster on the left,
+            the live token meter centered, model / effort / mode on the right.
+            Model shows the real alias ("Local" until read or offline); mode
+            stays an inert placeholder. */}
         {!isHero && (
-          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-1 pt-2">
+          <div className="composer-meta">
             <div className="relative flex items-center gap-0.5 justify-self-start" ref={plusRef}>
               <button
                 onClick={() => setPlusOpen(v => !v)}
-                className="w-8 h-8 rounded-lg text-white/50 hover:text-white/90 hover:bg-white/[0.06] transition-colors duration-[120ms] flex items-center justify-center"
+                className="meta-icon-btn"
                 aria-label="Add" aria-haspopup="menu" aria-expanded={plusOpen}
               >
-                <Plus className="w-4 h-4" />
+                <Plus className="ui-icon w-4 h-4" />
               </button>
               {plusOpen && renderPlusMenu()}
               {/* Voice controls — inert placeholders until a speech backend
                   is wired up; kept visible to match the target layout. */}
               <button disabled
-                className="w-8 h-8 rounded-lg text-white/30 flex items-center justify-center cursor-default"
+                className="meta-icon-btn"
                 aria-label="Voice input" title="Voice input — coming soon">
-                <Mic className="w-4 h-4" />
+                <Mic className="ui-icon w-4 h-4" />
               </button>
               <button disabled
-                className="flex items-center h-8 px-1 rounded-lg text-white/30 cursor-default"
+                className="meta-icon-btn icon-pair"
                 aria-label="Voice settings" title="Dictation — coming soon">
-                <AudioWaveform className="w-4 h-4" />
-                <ChevronDown className="w-3 h-3 ml-0.5" />
+                <AudioWaveform className="ui-icon w-4 h-4" />
+                <ChevronDown className="w-3 h-3" />
               </button>
             </div>
 
@@ -539,23 +595,21 @@ export default function ChatInput({
             <span
               data-testid="token-meter"
               title={tokenMeter ? meterTooltip(tokenMeter) : undefined}
-              className="text-[11px] text-white/35 select-none text-center tabular-nums whitespace-nowrap min-w-[15rem]"
+              className="select-none text-center tabular-nums whitespace-nowrap min-w-[15rem]"
             >
               {tokenMeter ? meterText(tokenMeter) : ""}
             </span>
 
-            <div className="flex items-center gap-3 justify-self-end">
-              <button className="text-[12px] font-medium text-white/85
-                hover:text-white transition-colors duration-[120ms]"
+            <div className="flex items-center gap-1.5 justify-self-end">
+              <button className="meta-pill"
                 title="Model selection — coming soon">
-                Local model
+                {tokenMeter?.modelAlias || "Local"}
               </button>
               <EffortControl effort={effort} onEffortChange={onEffortChange} variant="text" />
               <button onClick={onModeToggle}
                 aria-pressed={isResearchMode}
                 title="Interaction mode — coming soon"
-                className="text-[12px] font-medium text-white/85
-                  hover:text-white transition-colors duration-[120ms]">
+                className="meta-pill">
                 {isResearchMode ? "Research" : "Manual"}
               </button>
             </div>
@@ -574,10 +628,10 @@ export default function ChatInput({
 /** Spinner / check / bang showing where an attachment is in its read. */
 function AttachmentStatusIcon({ status }: { status: Attachment["status"] }) {
   if (status === "processing" || status === "pending")
-    return <Loader2 className="w-3 h-3 animate-spin text-white/45" />;
+    return <Loader2 className="w-3 h-3 animate-spin text-[var(--theme-muted)]" />;
   if (status === "error")
-    return <AlertCircle className="w-3 h-3 text-white/60" />;
-  return <Check className="w-3 h-3 text-white/60" />;
+    return <AlertCircle className="w-3 h-3 text-[var(--theme-text-soft)]" />;
+  return <Check className="w-3 h-3 text-[var(--theme-muted)]" />;
 }
 
 /**
@@ -625,20 +679,11 @@ export function EffortControl({ effort, onEffortChange, variant = "pill" }: {
         onClick={() => setOpen(!open)}
         data-testid="effort-toggle"
         className={cn(
-          "flex items-center justify-center gap-1 font-medium transition-colors duration-[120ms]",
+          "effort-trigger flex items-center justify-center gap-1 font-medium transition-colors duration-[120ms]",
           variant === "pill"
-            ? cn(
-                "h-8 min-w-[4.5rem] px-2 rounded-lg text-[11px]",
-                active
-                  ? "bg-white/[0.1] text-white/85"
-                  : "text-white/40 hover:text-white/80 hover:bg-white/[0.06]",
-              )
-            : cn(
-                "h-6 px-1 rounded text-[12px]",
-                active
-                  ? "text-white/85 hover:text-white"
-                  : "text-white/40 hover:text-white/70",
-              ),
+            ? "h-8 min-w-[4.5rem] px-2 rounded-lg text-[11px]"
+            : "h-6 px-1 rounded text-[12px]",
+          active && "is-active",
         )}
         aria-label={`Reasoning effort: ${EFFORT_LABEL[effort]}`}
         aria-haspopup="menu"
@@ -647,7 +692,7 @@ export function EffortControl({ effort, onEffortChange, variant = "pill" }: {
         {variant === "pill" && <SlidersHorizontal className="w-3 h-3" />}
         <span className="tabular-nums">{EFFORT_LABEL[effort]}</span>
         {variant === "pill" && (
-          <ChevronDown className={cn("w-2.5 h-2.5 text-white/30 transition-transform duration-[150ms]", open && "rotate-180")} />
+          <ChevronDown className={cn("w-2.5 h-2.5 text-[var(--theme-muted-2)] transition-transform duration-[150ms]", open && "rotate-180")} />
         )}
       </button>
 
@@ -658,12 +703,10 @@ export function EffortControl({ effort, onEffortChange, variant = "pill" }: {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 4 }}
             transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
-            className="absolute bottom-9 right-0 z-30 w-36 py-1 rounded-xl
-              bg-[#1d1d1d] border border-[rgba(255,255,255,0.15)]
-              backdrop-blur-md shadow-xl shadow-black/40"
+            className="composer-menu absolute bottom-9 right-0 z-30 w-36 py-1"
             role="menu"
           >
-            <div className="px-3 py-1.5 text-[10px] text-white/30 uppercase tracking-widest font-medium">
+            <div className="px-3 py-1.5 text-[10px] text-[var(--theme-muted-2)] uppercase tracking-widest font-medium">
               Reasoning effort
             </div>
             {EFFORT_LEVELS.map(e => (
@@ -674,9 +717,9 @@ export function EffortControl({ effort, onEffortChange, variant = "pill" }: {
                 onClick={() => { onEffortChange(e); setOpen(false); }}
                 className={cn(
                   "w-full text-left px-3 py-1.5 text-xs transition-colors duration-[120ms] flex items-center gap-2",
-                  effort === e ? "text-white/95 bg-white/[0.07]" : "text-white/55 hover:bg-white/[0.05]",
+                  effort === e ? "bg-[var(--theme-hover)] text-[var(--theme-text)]" : "text-[var(--theme-muted)]",
                 )}>
-                {effort === e && <span className="w-1 h-1 rounded-full bg-white/80" />}
+                {effort === e && <span className="w-1 h-1 rounded-full bg-[var(--theme-text-soft)]" />}
                 {EFFORT_LABEL[e]}
               </button>
             ))}

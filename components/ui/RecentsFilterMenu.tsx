@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState, type MouseEvent } from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronRight, SlidersHorizontal, Trash2 } from "lucide-react";
 import { cn } from "../../lib/utils";
 import {
@@ -20,9 +21,14 @@ const ROWS: { key: RowKey; label: string }[] = [
 
 /**
  * The Recents filter control (Claude-desktop parity): a popover with Status /
- * Last activity / Group by / Sort by rows, each opening a right-side flyout
- * of radio options. Follows the sidebar menu convention: plain buttons, no
- * ARIA roles, dismissed by outside click / Escape.
+ * Last activity / Group by / Sort by rows, each opening a flyout of radio
+ * options to its RIGHT via a body portal (V7 rf-* styling — styles/sidebar.css;
+ * .sidebar overflow:hidden clips in-DOM right-side flyouts). The flyout opens
+ * on a CLICK on the row — hover no longer opens or closes it (user request
+ * 2026-12-09); it closes on picking an option, an outside click or Escape.
+ * Follows the sidebar menu convention: plain buttons, no ARIA roles. Icons
+ * keep Tailwind sizes and lucide stroke 2 — they deliberately do NOT carry
+ * .ui-icon (the section-head 15px rule would override their sizing).
  */
 export default function RecentsFilterMenu({ filters, onChange, groupNames, onStartSelect }: {
   filters: RecentsFilters;
@@ -33,13 +39,21 @@ export default function RecentsFilterMenu({ filters, onChange, groupNames, onSta
   onStartSelect: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [sub, setSub] = useState<RowKey | null>(null);
+  /** Open flyout: row key + the row's viewport rect (the portal flyout is
+   *  fixed-positioned from it — .sidebar overflow would clip it in-DOM). */
+  const [sub, setSub] = useState<{ key: RowKey; rect: DOMRect } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const flyoutRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
     const onPointer = (e: PointerEvent) => {
-      if (!ref.current?.contains(e.target as Node)) { setOpen(false); setSub(null); }
+      // The flyout lives in a body portal — count it as inside, or every
+      // option click would read as an outside click and close the menu.
+      if (!ref.current?.contains(e.target as Node)
+        && !flyoutRef.current?.contains(e.target as Node)) {
+        setOpen(false); setSub(null);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") { setOpen(false); setSub(null); }
@@ -64,6 +78,17 @@ export default function RecentsFilterMenu({ filters, onChange, groupNames, onSta
     key === "activity" ? ACTIVITY_OPTIONS :
     key === "group" ? GROUP_OPTIONS : SORT_OPTIONS;
 
+  const openSub = (key: RowKey, e: MouseEvent<HTMLButtonElement>) =>
+    setSub({ key, rect: e.currentTarget.getBoundingClientRect() });
+
+  const optionsForSub = (key: RowKey): FilterOption<string>[] =>
+    key === "groups"
+      ? [{ value: "all", label: "All" }, ...groupNames.map(g => ({ value: g, label: g }))]
+      : optionsFor(key);
+
+  const selectedFor = (key: RowKey): string =>
+    key === "groups" ? filters.groupFilter : valueFor(key);
+
   const pick = (key: RowKey, value: string) => {
     // "groups" is the free-form Groups flyout — it writes groupFilter, not a
     // typed enum key, so it cannot go through the generic [key] spread.
@@ -74,16 +99,13 @@ export default function RecentsFilterMenu({ filters, onChange, groupNames, onSta
   };
 
   return (
-    <div className="relative" ref={ref}>
+    <div className="rf-root" ref={ref}>
       <button
         data-testid="recents-filter-toggle"
-        onClick={() => setOpen(v => { if (!v) setSub(null); return !v; })}
+        onClick={() => { setOpen(v => !v); setSub(null); }}
         aria-label="Filter chats"
         title="Filter"
-        className={cn(
-          "p-1 rounded-md transition-colors duration-[120ms]",
-          open ? "bg-white/[0.08] text-white/90" : "text-white/55 hover:text-white/85 hover:bg-white/[0.06]",
-        )}
+        className={cn("sh-btn", open && "is-open")}
       >
         <SlidersHorizontal className="w-3.5 h-3.5" />
       </button>
@@ -91,70 +113,40 @@ export default function RecentsFilterMenu({ filters, onChange, groupNames, onSta
       {open && (
         <div
           data-testid="recents-filter-menu"
-          className="absolute right-0 top-7 z-50 w-48 py-1 rounded-lg
-            bg-[var(--bg-surface)] border border-[var(--border-strong)]
-            backdrop-blur-md shadow-xl shadow-black/50 animate-in fade-in slide-in-from-top-1
-            duration-[140ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+          className="rf-menu animate-in fade-in slide-in-from-top-1 duration-[140ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
         >
           {ROWS.map(row => (
-            <div key={row.key} className="relative">
-              <button
-                data-testid={`recents-filter-row-${row.key}`}
-                onClick={() => setSub(row.key)}
-                onMouseEnter={() => setSub(row.key)}
-                className={cn(
-                  "w-full flex items-center gap-2 px-3 py-1.5 text-xs transition-colors duration-[120ms]",
-                  sub === row.key ? "bg-white/[0.06] text-white/90" : "text-white/70 hover:bg-white/[0.06] hover:text-white/90",
-                )}
-              >
-                <span className="text-white/55">{row.label}</span>
-                <span className="ml-auto text-white/75">{optionLabel(optionsFor(row.key), valueFor(row.key))}</span>
-                <ChevronRight className="w-3 h-3 text-white/40" />
-              </button>
+            <Fragment key={row.key}>
+              <div className="relative">
+                <button
+                  data-testid={`recents-filter-row-${row.key}`}
+                  onClick={(e) => openSub(row.key, e)}
+                  className={cn("rf-row", sub?.key === row.key && "is-active")}
+                >
+                  <span className="rf-label">{row.label}</span>
+                  <span className="rf-value">{optionLabel(optionsFor(row.key), valueFor(row.key))}</span>
+                  <ChevronRight className="rf-chev" />
+                </button>
+              </div>
               {/* Delete action sits directly below Status (Claude parity): it
-                  is an action, not a flyout — it hands off to select mode. */}
+                  is an action, not a flyout — it hands off to select mode.
+                  Kept OUTSIDE the row wrapper so the Status flyout opens
+                  below the Status row, not below the Delete group. */}
               {row.key === "status" && (
                 <>
                   <button
                     data-testid="recents-filter-delete"
                     onClick={() => { close(); onStartSelect(); }}
-                    className="w-full flex items-center gap-2 px-3 py-1.5 text-xs transition-colors duration-[120ms] text-white/70 hover:bg-white/[0.06] hover:text-white/90"
+                    className="rf-row"
                   >
                     <Trash2 className="w-3.5 h-3.5 text-red-400/85" />
                     Delete
                   </button>
-                  <div className="h-px bg-white/[0.07] my-1" />
+                  <div className="rf-sep" />
                 </>
               )}
-              {row.key === "activity" && <div className="h-px bg-white/[0.07] my-1" />}
-              {sub === row.key && (
-                <div
-                  data-testid={`recents-filter-${row.key}`}
-                  className="absolute left-full top-0 -mt-1 ml-1 w-40 py-1 rounded-lg
-                    bg-[var(--bg-surface)] border border-[var(--border-strong)]
-                    backdrop-blur-md shadow-xl shadow-black/50 animate-in fade-in slide-in-from-left-1
-                    duration-[140ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
-                >
-                  {optionsFor(row.key).map(opt => (
-                    <button
-                      key={opt.value}
-                      onClick={() => pick(row.key, opt.value)}
-                      className={cn(
-                        "w-full flex items-center gap-2 px-3 py-1.5 text-xs transition-colors duration-[120ms]",
-                        valueFor(row.key) === opt.value
-                          ? "text-white/95 bg-white/[0.07]"
-                          : "text-white/65 hover:bg-white/[0.05] hover:text-white/90",
-                      )}
-                    >
-                      <span className={cn("w-3 flex justify-center", valueFor(row.key) !== opt.value && "invisible")}>
-                        <Check className="w-3 h-3" />
-                      </span>
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+              {row.key === "activity" && <div className="rf-sep" />}
+            </Fragment>
           ))}
 
           {/* Groups filter: only meaningful once at least one chat has a
@@ -163,49 +155,44 @@ export default function RecentsFilterMenu({ filters, onChange, groupNames, onSta
             <div className="relative">
               <button
                 data-testid="recents-filter-row-groups"
-                onClick={() => setSub("groups")}
-                onMouseEnter={() => setSub("groups")}
-                className={cn(
-                  "w-full flex items-center gap-2 px-3 py-1.5 text-xs transition-colors duration-[120ms]",
-                  sub === "groups" ? "bg-white/[0.06] text-white/90" : "text-white/70 hover:bg-white/[0.06] hover:text-white/90",
-                )}
+                onClick={(e) => openSub("groups", e)}
+                className={cn("rf-row", sub?.key === "groups" && "is-active")}
               >
-                <span className="text-white/55">Groups</span>
-                <span className="ml-auto text-white/75 max-w-[84px] truncate">
+                <span className="rf-label">Groups</span>
+                <span className="rf-value trunc">
                   {filters.groupFilter === "all" ? "All" : filters.groupFilter}
                 </span>
-                <ChevronRight className="w-3 h-3 text-white/40" />
+                <ChevronRight className="rf-chev" />
               </button>
-              {sub === "groups" && (
-                <div
-                  data-testid="recents-filter-groups"
-                  className="absolute left-full top-0 -mt-1 ml-1 w-40 py-1 rounded-lg
-                    bg-[var(--bg-surface)] border border-[var(--border-strong)]
-                    backdrop-blur-md shadow-xl shadow-black/50 animate-in fade-in slide-in-from-left-1
-                    duration-[140ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
-                >
-                  {[{ value: "all", label: "All" }, ...groupNames.map(g => ({ value: g, label: g }))].map(opt => (
-                    <button
-                      key={opt.value}
-                      onClick={() => pick("groups", opt.value)}
-                      className={cn(
-                        "w-full flex items-center gap-2 px-3 py-1.5 text-xs transition-colors duration-[120ms]",
-                        filters.groupFilter === opt.value
-                          ? "text-white/95 bg-white/[0.07]"
-                          : "text-white/65 hover:bg-white/[0.05] hover:text-white/90",
-                      )}
-                    >
-                      <span className={cn("w-3 flex justify-center", filters.groupFilter !== opt.value && "invisible")}>
-                        <Check className="w-3 h-3" />
-                      </span>
-                      <span className="truncate">{opt.label}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
           )}
         </div>
+      )}
+
+      {/* Right-side flyout, portaled to <body> so .sidebar overflow:hidden
+          cannot clip it; fixed at the row's rect, flush against its right
+          edge so hover travel from row into the flyout never crosses a gap. */}
+      {sub && createPortal(
+        <div
+          ref={flyoutRef}
+          data-testid={`recents-filter-${sub.key}`}
+          className="rf-flyout"
+          style={{ left: sub.rect.right, top: sub.rect.top }}
+        >
+          {optionsForSub(sub.key).map(opt => (
+            <button
+              key={opt.value}
+              onClick={() => pick(sub.key, opt.value)}
+              className={cn("rf-option", selectedFor(sub.key) === opt.value && "is-selected")}
+            >
+              <span className={cn("rf-check", selectedFor(sub.key) !== opt.value && "invisible")}>
+                <Check className="w-3 h-3" />
+              </span>
+              <span className="truncate">{opt.label}</span>
+            </button>
+          ))}
+        </div>,
+        document.body,
       )}
     </div>
   );

@@ -1,0 +1,67 @@
+/* ── Ruke top bar (V7 migration) ─────────────────────────────────────── */
+
+/* Workspace chrome above the chat. The prototype floats this bar as an
+   absolute transparent overlay; Ruke keeps it IN FLOW (flex-none row of
+   .workspace) so the scroll-follow and composer-zone geometry laws stay
+   untouched — at rest the two are visually identical over the workspace
+   background. Shell-state visibility (#sidebarExpand only while
+   .app.sidebar-collapsed at ≥801px, #mobileMenu only ≤800px) lives in
+   styles/sidebar.css next to the grid rules. */
+
+.topbar {
+  position: relative; /* anchors the SettingsMenu modal like the old header */
+  flex: none;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  padding: 0 20px;
+  background: transparent; /* V7: no bar fill, no border — workspace shows through */
+}
+
+.top-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Always-visible workspace label (V7 forces opacity 1, transparent fill,
+   muted color; the prototype's hover reveal is dead code there). */
+.crumb {
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--theme-muted);
+  background: transparent;
+  padding: 8px 0;
+}
+
+.top-spacer { flex: 1; }
+
+.top-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* V7 `.top-actions .icon-btn` — 34×34 radius 8 beats the 36×36 base in
+   styles/sidebar.css by specificity; hover (theme-hover / theme-text) is
+   inherited from the shared unscoped `.icon-btn:hover` rule there. */
+.top-actions .icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+}
+
+/* Persistent on-state (browser panel open). V7 has no such button, so this
+   follows the sidebar active convention with the stronger --theme-active. */
+.top-actions .icon-btn.is-open {
+  background: var(--theme-active);
+  color: var(--theme-text);
+}
+
+/* Top-bar icons follow the V7 18px svg law (the prototype's markup svgs are
+   width/height 18). .ui-icon itself carries no size (tokens.css). */
+.topbar .ui-icon {
+  width: 18px;
+  height: 18px;
+}

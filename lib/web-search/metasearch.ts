@@ -27,6 +27,7 @@ import pLimit from "p-limit";
 import { parseHTML } from "linkedom";
 import type { RawSearchResult, RankedResult } from "./types";
 import { FRAGMENT_ROUTE_RE } from "./types";
+import { splitCoreWords, wordIdentityForms, foldIdentityToken } from "./normalization";
 export type { RankedResult, RawSearchResult } from "./types";
 import { fetchUrl, isSafeUrl } from "./net";
 import { scrubQuerySecrets } from "./ssrf";
@@ -167,8 +168,15 @@ export function normalizeUrl(raw: string): string {
  * Expanded meta-stopwords: non-topical query modifiers that do NOT
  * contribute to the core subject of a search. These are stripped from
  * `queryCoreTokens()` so "Next.js 15 App Router server actions error
- * handling best practices" yields ["next.js", "app", "router", "server",
- * "actions"] (not ["best", "practices", "error", "handling"]).
+ * handling best practices" yields ["next.js", "15", "app", "router",
+ * "server", "actions"] (not ["best", "practices", "error", "handling"]).
+ * §5e (2026-11-13) changes: the old version ALSO stopped bare numerals
+ * ("15"…"100") — dropping "100" while retaining "101" is incoherent, and
+ * numbers are content (identifiers/versions/quantities), so that block is
+ * removed. And since the implicit length>2 filter is GONE (code-unit
+ * length mangles every non-Latin script), short function words ("it",
+ * "we") and the contraction-FOLD forms are listed EXPLICITLY here — an
+ * auditable list, not an accidental character-count rule.
  */
 const META_STOP_WORDS = new Set([
   // generic modifiers
@@ -199,19 +207,25 @@ const META_STOP_WORDS = new Set([
   "rather", "too", "only", "the", "a", "an", "this", "that",
   "these", "those", "here", "there", "who", "whom", "whose",
   "shall", "may", "might", "must", "do", "does", "did",
-  "im", "ill", "ive", "dont", "cant", "wont", "our", "our",
-  "them", "they", "he", "she", "its", "her", "him", "us",
-  // standalone small numbers that are just version/quantity modifiers
-  "15", "16", "17", "18", "19", "20", "21", "22", "23", "24",
-  "25", "30", "32", "50", "100",
+  "im", "ill", "ive", "dont", "cant", "wont", "our",
+  "them", "they", "he", "she", "its", "her", "him", "us", "it", "we",
+  // §5e: apostrophes fold BEFORE splitting (normalization.ts), so these
+  // are exactly what the splitter emits for contractions — the list must
+  // know the folded forms. NO bare numerals (§5e: numbers are content).
+  "whats", "thats", "theres", "heres", "whos", "hows", "lets",
+  "wasnt", "isnt", "arent", "doesnt", "didnt", "wouldnt", "shouldnt",
+  "couldnt", "hasnt", "havent", "hadnt", "youre", "theyre", "shes", "hes",
 ]);
 
 export function queryCoreTokens(query: string): string[] {
-  const tokens = query
-    .toLowerCase()
-    .replace(/[^a-z0-9\s.]/g, " ")
-    .split(/\s+/)
-    .filter((t) => t.length > 2 && !META_STOP_WORDS.has(t));
+  // §5e: the SHARED Unicode splitter (lib/web-search/normalization.ts).
+  // The old ASCII class erased every non-Latin query into an empty core
+  // set; the length>2 filter erased short entities (C/Go) and short words
+  // of every non-Latin script. Noise control is now EXPLICIT: the
+  // meta-stop-list + apostrophe folding, both auditable.
+  const tokens = splitCoreWords(query, { keepDots: true }).filter(
+    (t) => !META_STOP_WORDS.has(t),
+  );
   // Preserve dotted tech names (next.js, node.js, etc.) as whole tokens.
   // The replace() step preserves "." so "next.js" survives as one token.
   return [...new Set(tokens)];
@@ -222,40 +236,58 @@ export function queryCoreTokens(query: string): string[] {
  * "next.js" → "nextjs", "next-js" → "nextjs", "node.js" → "nodejs"
  */
 function normalizeToken(token: string): string {
-  return token.toLowerCase().replace(/[.\-_]/g, "");
+  return foldIdentityToken(token);
 }
 
 /**
- * Normalize text for matching: lowercase + strip punctuation, and also
- * generate a version with dots/dashes removed so "next.js" matches "nextjs".
+ * Whole-word mention set for a result text (§5b, 2026-11-13 brief): a core
+ * token counts as a MENTION only when it EQUALS a whole token of the text
+ * after punctuation-insensitive normalization. Matching used to be
+ * `text.includes(token)`, so substring coincidences counted — the brief's
+ * reproduction: query "rust memory" accepted "Trust fund." because
+ * "trust" contains the substring "rust". Each raw word contributes its
+ * parts split on . _ - ' + # AND its joined form, so dotted technical
+ * names still match both ways ("next.js" ⇔ "nextjs") and hyphenated
+ * compounds count as their constituent words. That is the counterexample
+ * to over-correcting: this is boundary matching, not stricter literalism.
  */
-function normalizeTextForMatch(text: string): string {
-  const lower = text.toLowerCase();
-  const stripped = lower.replace(/[.\-_]/g, "");
-  // Combine both forms so a token like "nextjs" matches both "next.js"
-  // and "nextjs" in the result text.
-  return lower + " " + stripped;
+// §5e (2026-11-13): + \p{M}. Devanagari/Telugu vowel signs (matras) are
+// combining MARKS — neither L nor N — so without \p{M} "मुंबई" shattered
+// into partial runs and non-Latin text could never be MENTIONED no matter
+// how well the query side normalized. The 2026-11-04 reranker audit caught
+// exactly this trap; ASCII bytes are byte-identical (\p{M} matches nothing
+// in ASCII).
+// F05 (2026-11-15): the mention forms now come from the SHARED identity layer
+// (lib/web-search/normalization.ts), so the query side and the text side can
+// never drift apart. What changed: the "+"/"#" modifier run is part of the
+// identity and is never folded away, so a "C++" page can no longer answer a
+// "C" question (or the reverse) just because both used to reduce to "c".
+function mentionTokenSet(text: string): Set<string> {
+  return wordIdentityForms(text);
 }
+
 
 /**
  * Return true when `text` contains at least 40% of the query's core
  * subject tokens (or at least 2 tokens when the query has ≥3 core
  * tokens, or at least 1 when the query has 1–2 core tokens).
  *
- * Matching is punctuation-insensitive: "next.js" matches "nextjs",
- * "node-js", etc.
+ * Matching is whole-token and punctuation-insensitive: "next.js" matches
+ * "nextjs", "node-js", etc., but "rust" NEVER matches inside "trust".
+ *
+ * An EMPTY core-token set proves nothing: it yields false, not true —
+ * "we could not verify relevance" must never be reported as "every
+ * result is relevant" (§5b law; the fusion starvation guard keeps pools
+ * under separate honest cover, it does not claim relevance).
  *
  * Used as a gate on vertical (Wikipedia/HN/arXiv/StackExchange)
  * results so a fuzzy token match like "Manikonda Chalapathi Rau →
  * Lucknow" is dropped before it can poison the RRF fusion.
  */
 export function meetsLexicalThreshold(text: string, coreTokens: string[]): boolean {
-  if (coreTokens.length === 0) return true;
-  const normalized = normalizeTextForMatch(text);
-  const hits = coreTokens.filter((t) => {
-    const norm = normalizeToken(t);
-    return normalized.includes(norm);
-  }).length;
+  if (coreTokens.length === 0) return false;
+  const mentions = mentionTokenSet(text);
+  const hits = coreTokens.filter((t) => mentions.has(normalizeToken(t))).length;
   // A result is relevant when it matches:
   //   - ≥40% of the core tokens, OR
   //   - at least 2 core tokens when the query has ≥3 core tokens, OR
@@ -268,25 +300,30 @@ export function meetsLexicalThreshold(text: string, coreTokens: string[]): boole
 
 /**
  * Count the results that share at least `minHits` core subject tokens with
- * `anchorText` (the user's prompt, normally). Same normalization as
- * meetsLexicalThreshold, but with the pipeline's fixed dynamic floor —
- * this is the metric pipeline.ts uses for its aggregate relevance gate,
- * so metasearch() can report how much relevance its own floor kept.
+ * `anchorText` (the user's prompt, normally). Same whole-token
+ * normalization as meetsLexicalThreshold (no substring coincidences), but
+ * with the pipeline's fixed dynamic floor — this is the metric
+ * pipeline.ts uses for its aggregate relevance gate, so metasearch() can
+ * report how much relevance its own floor kept.
+ *
+ * When the anchor yields no core tokens the count is 0, never
+ * `results.length`: an unverifiable anchor establishes ZERO relevant
+ * results (§5b law). pipeline.ts's floor then honestly fires its broad
+ * recovery pass instead of silently accepting an unverified pool.
  */
 export function countLexicallyRelevant(
   results: { title: string; snippet: string; url: string }[],
   anchorText: string,
 ): number {
   const core = queryCoreTokens(anchorText);
-  if (core.length === 0) return results.length;
-  const normTokens = core.map((t) => t.toLowerCase().replace(/[.\-_]/g, ""));
+  if (core.length === 0) return 0;
+  const normTokens = core.map(foldIdentityToken);
   const pctFloor = Math.ceil(core.length * 0.4);
   const absFloor = core.length >= 3 ? 2 : 1;
   const minHits = Math.min(pctFloor, absFloor === 1 ? 1 : 2) || absFloor;
   return results.filter((r) => {
-    const raw = `${r.title} ${r.snippet ?? ""} ${r.url}`.toLowerCase();
-    const combined = raw + " " + raw.replace(/[.\-_]/g, "");
-    return normTokens.filter((t) => combined.includes(t)).length >= minHits;
+    const mentions = mentionTokenSet(`${r.title} ${r.snippet ?? ""} ${r.url}`);
+    return normTokens.filter((t) => mentions.has(t)).length >= minHits;
   }).length;
 }
 
@@ -574,9 +611,10 @@ const VERTICAL_BY_INTENT: Record<Intent, SourceFn[]> = {
  * disambiguator, not a recency source, and dropping it would hurt exactly
  * the lookups those intents exist for.
  *
- * Rust mirror: `vertical_by_intent(intent, time_scoped)` — the general arm
- * returns an empty vec when the wiki entry is dropped (identical behavior;
- * the wiki is that arm's only engine). Change one table, change both.
+ * (Historical note: the Rust websearch crate mirrored this table as
+ * `vertical_by_intent(intent, time_scoped)`; that crate was removed by the
+ * 2026-11-03 TS-rollback. Re-verified 2026-11-13: no vertical table exists
+ * anywhere in rust-backend — this table is TS-only.)
  *
  * Exported only so the shared vector suite in
  * `__tests__/web-search/retrieval-quality.test.ts` can pin the matrix;
@@ -599,19 +637,42 @@ const NEWS_VERTICAL: SourceFn[] = [bingNewsRssSearch];
 
 /**
  * Dev/tech vertical: githubSearch + stackExchangeSearch + devToSearch.
- * Fires when the intent is "code"/"docs" OR the query mentions a
- * programming language, framework, library, error, or CLI tool.
+ * Fires when the intent is "code"/"docs" OR the query carries a two-tier
+ * dev signal (see queryLooksLikeDev — an unambiguous dev token, or two
+ * distinct dev-vocabulary tokens).
  */
 const DEV_VERTICAL: SourceFn[] = [githubSearch, stackExchangeSearch, devToSearch];
 
 /**
  * Heuristic: does this query look like a dev/tech question?
- * True when the intent is already code/docs, or when the query
- * mentions a programming language, framework, library, error, or CLI tool.
+ * AMBIGUOUS-DOMAIN LAW (2026-11-13 brief L190 — "avoid domain-intent
+ * decisions from ambiguous terms such as stock, package, or series"):
+ * programming names that are also everyday English (go, rust, java,
+ * swift, node, git, express, api, cli, http, error, bug, tutorial…)
+ * must NEVER decide the vertical alone — they only count when a SECOND
+ * distinct dev-vocabulary token co-occur ("rust borrow checker errors",
+ * "git merge conflict"). Unambiguous proper-noun / code-shape tokens
+ * (python, typescript, node.js, express.js, kubernetes, stack overflow…)
+ * win alone, so every measured dev behavior survives byte-identically.
+ * The model channel stays the primary route for real dev queries — the
+ * call site also fires on intent "code"/"docs" regardless of wording;
+ * this heuristic is only the deterministic fallback. Without the law,
+ * "remove rust stains", "best time to go to kyoto", and "trial and
+ * error" all dragged github/stackexchange/devto into the top 20.
+ * (Historical note: the pre-rollback Rust websearch crate had a keyword
+ * dev gate; removed 2026-11-03. Re-verified 2026-11-13: no counterpart
+ * exists in rust-backend.)
+ * Exported only so `__tests__/web-search/domain-ambiguity.test.ts` can
+ * pin the law.
  */
-function queryLooksLikeDev(query: string): boolean {
-  const re = /\b(python|javascript|typescript|node|nodejs|java|kotlin|swift|rust|go|golang|ruby|php|c\+\+|c#|react|angular|vue|svelte|next\.?js|express|nestjs|django|flask|fastapi|sql|graphql|http|api|cli|docker|kubernetes|terraform|aws|azure|github|git|stack\s*overflow|error|exception|bug|tutorial|best\s*practice|refactor)\b/i;
-  return re.test(query);
+const DEV_PRIMARY_RE = /\b(python|javascript|typescript|nodejs|node\.js|golang|kotlin|ruby|php|c\+\+|c#|react|angular|vue|svelte|next\.?js|express\.?js|nestjs|django|flask|fastapi|sql|graphql|docker|kubernetes|terraform|aws|azure|github|stack\s*overflow)\b/i;
+const DEV_SECONDARY_RE = /\b(go|rust|java|swift|node|express|git|api|cli|http|errors?|exceptions?|bugs?|tutorial|best\s*practice|refactor|code|coding|function|method|module|merge|branch|commits?|rebase|repo|repository|compile|compiler|debug|debugging|sdk|runtime|scripts?|npm|pip|cargo|crate|regex|json|yaml)\b/gi;
+
+export function queryLooksLikeDev(query: string): boolean {
+  if (DEV_PRIMARY_RE.test(query)) return true;
+  const hits = new Set<string>();
+  for (const m of query.matchAll(DEV_SECONDARY_RE)) hits.add(m[0].toLowerCase());
+  return hits.size >= 2;
 }
 
 /**
@@ -671,8 +732,8 @@ function capForEngine(engine: string): number {
  * News/dev verticals are routed by intent:
  *   - bingNewsRssSearch ONLY when freshness !== "any" OR intent is "news"
  *   - githubSearch + stackExchangeSearch + devToSearch when the query
- *     looks like a dev/tech question (code/docs intent OR language/framework
- *     mentioned in the query text)
+ *     looks like a dev/tech question (code/docs intent OR the two-tier
+ *     dev vocabulary law — never a single ambiguous everyday word)
  */
 /**
  * Per-searchOne wall-clock cap: a single plan's general-web pool call
@@ -704,7 +765,9 @@ async function searchOne(
   // §14 exfiltration law: deterministically strip well-known credential
   // shapes from every query BEFORE any engine sees it — no model involved,
   // applied at the single chokepoint all engine traffic passes through.
-  // Rust mirror: scrub_secrets() at the head of search_one (metasearch.rs).
+  // (Historical note: the pre-rollback Rust crate had scrub_secrets() at
+  // the head of search_one; removed 2026-11-03 with the crate. Re-verified
+  // 2026-11-13: no scrub routine exists in rust-backend — TS-side only.)
   query = scrubQuerySecrets(query);
   if (allQueries) allQueries = allQueries.map(scrubQuerySecrets);
 

@@ -1,0 +1,272 @@
+/* Ruke composer — V7 migration (step 8).
+   Values are the FINAL flattened V7 cascade (later layers beat earlier;
+   layer refs cite ruke_ui_refined_v7.html). Global focus-visible /
+   disabled laws live in tokens.css and are NOT duplicated here; the
+   .send:disabled rule below intentionally overrides them (disabled send
+   stays full opacity at the muted icon color — no plate).
+   Deviations from V7 are documented in UI_MIGRATION_REPORT.md (step 13). */
+
+/* ── Bar composer shell ──────────────────────────────────────────────
+   min-height 60 / padding 8px 10px / radius 16 = final layer :1654;
+   background :327 (--theme-input — adapts to black/charcoal/beige);
+   focus-within bg + border :328 (its inset ring is killed by :1486's
+   box-shadow:none). V7 keeps .composer a flex row; Ruke's shell is a
+   block over an inner flex row — settled deviation (top-bar law). */
+/* Flex column + center: the block shell top-aligned the row, leaving dead
+   space below it and the placeholder above optical center (user report
+   2026-12-09). Centering keeps the 60px floor law. */
+.composer {
+  min-height: 60px;
+  padding: 8px 10px;
+  border: 1px solid var(--theme-border);
+  border-radius: 16px;
+  background: var(--theme-input);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.composer:focus-within {
+  background: var(--theme-surface);
+  border-color: var(--theme-border-strong);
+}
+
+/* ── Hero composer shell ─────────────────────────────────────────────
+   Final :1533 (padding 16px 16px 12px, min-height 116, radius 18) +
+   :1484 (bg --theme-input, no shadow). Focus = border-strong only
+   (:1498): the !important base background keeps --theme-input on focus,
+   so no background change is declared here. */
+.true-home-composer {
+  min-height: 116px;
+  padding: 16px 16px 12px;
+  border: 1px solid var(--theme-border);
+  border-radius: 18px;
+  background: var(--theme-input);
+}
+.true-home-composer:focus-within {
+  border-color: var(--theme-border-strong);
+}
+
+/* ── Textareas (both shells) ─────────────────────────────────────────
+   Type: 15px (:1557). Font-family / letter-spacing inheritance comes
+   from tokens.css :241. Caps: bar 112 (:756–761, survives every later
+   layer), hero 145 (:1316) — ChatInput's JS autosize caps match these.
+   The focus-visible outline law (:1498) kills tokens.css's 2px
+   --theme-muted outline — focus is indicated by the shell's
+   :focus-within border instead. (0,2,1) beats tokens.css (0,1,1)
+   without !important. Placeholder = :1484 (--theme-muted). Colors:
+   bar --theme-text-soft (:330), hero --theme-text (:1321). */
+.composer textarea,
+.true-home-composer textarea {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  resize: none;
+  font-size: 15px;
+}
+.composer textarea:focus-visible,
+.true-home-composer textarea:focus-visible {
+  outline: none;
+}
+.composer textarea::placeholder,
+.true-home-composer textarea::placeholder {
+  color: var(--theme-muted);
+}
+.composer textarea {
+  min-height: 38px;
+  max-height: 112px;
+  padding: 8px;
+  line-height: 22px; /* :1654 final — beats :1557's 1.5 */
+  color: var(--theme-text-soft);
+}
+.true-home-composer textarea {
+  min-height: 48px;
+  max-height: 145px;
+  padding: 0 2px 8px;
+  line-height: 1.55;
+  color: var(--theme-text);
+}
+
+/* ── Send / stop button ──────────────────────────────────────────────
+   Icon-only per user request 2026-12-09: V7's inverted fill plate
+   (:1484, beige-verified :1488) is REMOVED — transparent background with
+   the --theme-text icon (adapts to every theme), no hover change. The
+   35×35 box (bar override 36×36 ml2, :1654) stays as the mouse-click
+   range; icon 19 (:1484). Disabled: muted icon at full opacity —
+   (0,2,0) beats tokens.css button:disabled (0,1,1). */
+.send {
+  flex: 0 0 35px;
+  width: 35px;
+  height: 35px;
+  margin-left: 5px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--theme-text);
+  box-shadow: none;
+  cursor: pointer;
+}
+.send .ui-icon { width: 19px; height: 19px; }
+.send:disabled {
+  opacity: 1;
+  color: var(--theme-muted);
+  cursor: default;
+}
+.composer .send {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  margin-left: 2px;
+}
+
+/* ── Bar meta row (below the shell) ──────────────────────────────────
+   V7's .composer-meta is a right-aligned flex of text pills (:116–118,
+   :1486, :1557); Ruke keeps its 3-column grid (actions | meter | pills)
+   — settled deviation. Final type: 12px / 1.45 / gap 6 / --theme-muted
+   (:1557, :1486). Pill hover (:1486 final): hover bg + --theme-text —
+   the final layer beats :343's text-soft. */
+.composer-meta {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 4px 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--theme-muted);
+}
+.composer-meta .meta-pill {
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.composer-meta .meta-pill:hover {
+  background: var(--theme-hover);
+  color: var(--theme-text);
+}
+
+/* Meta-row icon actions. V7's in-shell icon-btn final metrics are 32×36
+   r7 (:1654); Ruke's meta row is a sidecar context — settled at 30×30
+   r8 (deviation, step 13). :not(:disabled) keeps the inert voice buttons
+   visually quiet (tokens.css button:disabled dims them). */
+.meta-icon-btn {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--theme-muted);
+  cursor: pointer;
+}
+.meta-icon-btn:not(:disabled):hover {
+  background: var(--theme-hover);
+  color: var(--theme-text);
+}
+
+/* ── Hero composer bottom row + round/inline actions ─────────────────
+   Final :1484 (34×34 r9, border 0, muted; hover bg + text) and :1332
+   (min-height 30). justify-between stays in Tailwind; the old px/pb are
+   dropped — the shell's 16px padding is the inset. */
+.home-composer-bottom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+}
+.home-round-action,
+.home-inline-action {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--theme-muted);
+  cursor: pointer;
+}
+.home-round-action:not(:disabled):hover,
+.home-inline-action:not(:disabled):hover {
+  background: var(--theme-hover);
+  color: var(--theme-text);
+}
+
+/* Two-icon buttons (mic + chevron). MUST come after the size rules
+   above — same specificity (0,1,0), later wins: auto width replaces the
+   square footprint, flex replaces grid. */
+.icon-pair {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  width: auto;
+  padding: 0 5px;
+}
+
+/* ── Popover menus (plus menu, slash menu, effort popover) ───────────
+   V7 .menu metrics: radius 11 + shadow (:1487), --theme-panel-2 bg
+   (:346). Item hover (:350) + muted icons (:1487). No base item color
+   here — Tailwind keeps the per-item text colors (a base color would
+   beat them). */
+/* V7 menu law (:144–146 base + :1487 final): borderless panel-2 surface,
+   r11, soft shadow; rows 36px / 13px / gap 10 with 16px muted icons. */
+.composer-menu {
+  background: var(--theme-panel-2);
+  border: 0;
+  border-radius: 11px;
+  box-shadow: 0 12px 36px #0004;
+}
+.composer-menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--theme-text-soft);
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--t-fast) ease, color var(--t-fast) ease;
+}
+.composer-menu button:not(:disabled):hover {
+  background: var(--theme-hover);
+  color: var(--theme-text);
+}
+.composer-menu button:disabled {
+  color: var(--theme-muted-2);
+  cursor: default;
+}
+.composer-menu .ui-icon { width: 16px; height: 16px; color: var(--theme-muted); }
+
+/* Reasoning-effort trigger (meta row). V7 has no direct analog — the
+   meta-pill law applies: muted at rest, active label lifted to
+   --theme-text-soft (:1568 reasoning-block active color). Geometry
+   stays in Tailwind per variant. */
+.effort-trigger { color: var(--theme-muted); }
+.effort-trigger:hover { background: var(--theme-hover); color: var(--theme-text-soft); }
+.effort-trigger.is-active { color: var(--theme-text-soft); }
+
+/* ≤800 (:1662): tighter textarea padding, narrower meta icon buttons.
+   icon-pair buttons keep their auto width (excluded from the shrink). */
+@media (max-width: 800px) {
+  .composer textarea { padding-left: 4px; padding-right: 4px; }
+  .meta-icon-btn:not(.icon-pair) { width: 29px; height: 29px; }
+}

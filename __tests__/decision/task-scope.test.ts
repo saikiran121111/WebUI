@@ -18,7 +18,9 @@ import {
   resolveTarget,
   resolveTaskScope,
   isFollowUp,
+  carriesOwnTask,
   isEnforceableScope,
+  isOperationalScope,
   routesToBrowserTurn,
   browserActivates,
   explicitBrowserRequest,
@@ -177,10 +179,61 @@ describe("task-scope laws (TS side)", () => {
   });
 
   it("follow-up inheritance needs a real previous scope", () => {
-    expect(isFollowUp("now find the price")).toBe(true);
+    // §4c (2026-11-13): "now" is a temporal adverb, NOT anaphora — this
+    // pin was the legacy brittle-cue leg (fixture "followup-inherits-
+    // previous-scope"); the predicate is now false AND the no-previous
+    // merge still lands scope-free, as before.
+    expect(isFollowUp("now find the price")).toBe(false);
     const got = mergeTaskScope(null, "now find the price");
     expect(got.intent).toBe("none");
     expect(got.targets).toHaveLength(0);
+  });
+
+  it("§4c continuation cues: anaphora, not connectives (⇔ rust follow_up_cues_are_anaphora_not_connectives)", () => {
+    // Counterexamples first: bare connectives and temporals alone are NOT
+    // continuation evidence — "now"/"and" once carried the wrong subject
+    // across turns...
+    expect(isFollowUp("now find the price")).toBe(false);
+    expect(isFollowUp("and find the price")).toBe(false);
+    expect(isFollowUp("Write a short poem")).toBe(false);
+    // ...then the positive controls: the SAME connective before a verbless
+    // interrogative fragment still resolves against the previous scope
+    // (leading scaffold stripped, interrogative head), the additive "too"
+    // refers back to the previous proposition, and "its" is anaphora.
+    expect(isFollowUp("and what about the delivery fee")).toBe(true);
+    expect(isFollowUp("add bread too")).toBe(true);
+    expect(isFollowUp("find its price")).toBe(true);
+    // The predicate proves NOTHING without an antecedent: with no previous
+    // scope, a pronoun-headed research ask stands on its own.
+    expect(mergeTaskScope(null, "what is its rating?").intent).toBe("research");
+    // The reset law (fixture leg "bare-now-ask-resets-scope", inline
+    // double): a fresh "now" ask against an operate session drops it.
+    const prev: TaskScope = {
+      intent: "operate",
+      targets: [{ phrase: "Zepto", state: "unresolved", host: "", url: "", candidates: [], provenance: "none" }],
+      excludedPhrases: [],
+      authorizedHosts: [],
+    };
+    const reset = mergeTaskScope(prev, "now find the price");
+    expect(reset.intent).toBe("none");
+    expect(reset.targets).toHaveLength(0);
+  });
+
+  it("§4c evidence-wall split: site_info resolves, only operate walls (⇔ rust enforce_ladder)", () => {
+    const op = deriveTaskScope("order milk on Zepto");
+    expect(isEnforceableScope(op)).toBe(true);
+    // Only OPERATE scopes carry the evidence wall (mandatory-host drop /
+    // read gates). Operate is always also enforceable (one direction).
+    expect(isOperationalScope(op)).toBe(true);
+    // Counterexample: site_info PASSES the enforceable gate (its resolved
+    // target drives resolution, gate carry, and ordering) but is NOT
+    // operational — outside corroboration is never banned there.
+    const si = deriveTaskScope("what's the price of milk on blinkit");
+    expect(isEnforceableScope(si)).toBe(true);
+    expect(isOperationalScope(si)).toBe(false);
+    expect(
+      isOperationalScope({ intent: "none", targets: [], excludedPhrases: [], authorizedHosts: [] }),
+    ).toBe(false);
   });
 
   it("fold carries scope across short follow-ups", () => {
@@ -339,5 +392,65 @@ describe("task-scope laws (TS side)", () => {
       ),
     };
     expect(scopeHosts(resolved)).toEqual(["blinkit.com", "paytm.com"]);
+  });
+
+  // F04 (2026-11-15 audit): an old task scope leaking into an unrelated request.
+  // One law, two languages: carriesOwnTask (TS) == carries_own_task (Rust).
+  it("F04 self-task predicate: own action + own matter beats a pronoun cue", () => {
+    for (const p of [
+      "Write a poem about it",
+      "Translate this into French",
+      "Summarize it in three bullet points for my landlord",
+      "Draw a picture of this",
+    ]) {
+      expect(carriesOwnTask(p), `expected own task: ${p}`).toBe(true);
+    }
+    for (const p of [
+      "add bread too",
+      "on the checkout page",
+      "the chargers again",
+      "What is its rating?",
+      "and what about the delivery fee",
+      "find its price",
+      "pizza too",
+      "",
+    ]) {
+      expect(carriesOwnTask(p), `expected continuation: ${p}`).toBe(false);
+    }
+  });
+
+  it("F04 a pronoun inside a fresh request is not action authorization", () => {
+    const session = ["Order milk on Zepto"];
+    for (const follow of ["Write a poem about it", "Translate this into French"]) {
+      const scope = foldTaskScope([...session, follow]);
+      expect(scope.intent, `intent leaked from: ${follow}`).toBe("none");
+      expect(scope.targets, `destination leaked from: ${follow}`).toEqual([]);
+      expect(isOperationalScope(scope), `operational wall from: ${follow}`).toBe(false);
+      expect(routesToBrowserTurn(scope), `browser routing from: ${follow}`).toBe(false);
+      expect(browserActivates(scope, follow, true), `browser activation from: ${follow}`).toBe(false);
+    }
+    // Separation law: a fresh ask that borrows this domain's OWN research verb
+    // legitimately derives that intent, and its pronoun may keep the previous
+    // SUBJECT as evidence scope - what must not survive is the ACTION: no
+    // operate intent, no mandatoryHosts wall, no browser routing.
+    const explain = foldTaskScope([...session, "Explain it in simple words for a five year old"]);
+    expect(explain.intent).toBe("research");
+    expect(explain.targets.map((t) => t.phrase)).toEqual(["Zepto"]);
+    expect(isOperationalScope(explain), "a research carry must never become a wall").toBe(false);
+    expect(routesToBrowserTurn(explain)).toBe(false);
+    expect(browserActivates(explain, "Explain it in simple words for a five year old", true)).toBe(false);
+  });
+
+  it("F04 positive controls: real continuation still carries the site task", () => {
+    const session = ["Order milk on Zepto"];
+    for (const follow of ["add bread too", "the chargers again", "on the checkout page"]) {
+      const scope = foldTaskScope([...session, follow]);
+      expect(scope.intent, `continuity lost: ${follow}`).toBe("operate");
+      expect(scope.targets.map((t) => t.phrase), `destination lost: ${follow}`).toEqual(["Zepto"]);
+    }
+    const subject = foldTaskScope([...session, "What is its rating?"]);
+    expect(subject.intent).toBe("research");
+    expect(subject.targets.map((t) => t.phrase)).toEqual(["Zepto"]);
+    expect(isOperationalScope(subject), "research carry must not become a wall").toBe(false);
   });
 });

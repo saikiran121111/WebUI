@@ -27,7 +27,9 @@
 //! - the model gets the tool array + guidance block RETURNED BY THE
 //!   CREATE RPC, injected in the same slot the skill block uses (before
 //!   the last user turn);
-//! - upstream SSE is think-scrubbed and forwarded verbatim EXCEPT the
+//! - upstream SSE is forwarded RAW (2026-11-13 brief §2 retires the
+//!   think-scrubber; the relay's field splitter routes `<think>` text to
+//!   the reasoning channel for the audit copy) EXCEPT the
 //!   round's `data: [DONE]` is swallowed when that round ended in
 //!   `finish_reason: "tool_calls"` — each round is a fresh upstream request
 //!   and only the FINAL round's `[DONE]` may reach the client (the frozen
@@ -66,19 +68,20 @@
 //!   never a synthetic delta replay. The single-`[DONE]` grammar is
 //!   unchanged. ⇔ TS `holdRoundFrame`/`releaseRound` in
 //!   lib/chat/web-tool-loop.ts.
-//! - MHR-D (brief 2026-11-05) evidence-driven next action: before the
-//!   release, the completion round is DIAGNOSED (report-only, same
-//!   detectors). A diagnosed-bad answer is RETRACTED IN PLACE (a
-//!   `web:content_revise` frame with empty `contentText` erases the
-//!   round's live text) and ONE byte-locked feedback message (the model's
-//!   retracted text + the actual server state) enters the EXISTING loop —
-//!   the MODEL decides what to do next (retrieve / re-attach citations /
-//!   state the gap). At most one feedback per turn; it costs a loop
-//!   ITERATION, never the tool budget; no feedback is faked when no
-//!   iteration is spare. ⇔ TS web-tool-loop.ts `feedbackUsed` wiring. The
-//!   destructive WS06 repair still runs on every release (its result
-//!   ships as a revise frame) until MHR-F evolves it (deliberate
-//!   half-state).
+//! - MHR-D (brief 2026-11-05; CLOSED by the 2026-11-13 brief) answer
+//!   diagnosis: before the release, the completion round is DIAGNOSED
+//!   (report-only, same detectors) and the diagnosis rides the SERVER LOG
+//!   ONLY (`tracing::warn!`) — internal telemetry, never shown to the
+//!   human (not history, titles or exports) and never sent back to the
+//!   model. The old lifecycle — retract the flagged answer with an empty-
+//!   `contentText` revise, feed one byte-locked "[Harness feedback]"
+//!   message into the loop, let the model regenerate — is GONE: it
+//!   silently deleted a live answer and bought a regeneration round on a
+//!   heuristic flag, and its report text claimed the answer "was held
+//!   back" when those bytes never reached the human at all. Release is
+//!   the MHR-F INTEGRITY audit only: strip unresolvable `[S#]` bytes and
+//!   prepend the ledger-computed R3 check line when warranted, in place,
+//!   via the one revise frame. ⇔ TS web-tool-loop.ts completion branch.
 
 use std::collections::HashSet;
 use std::time::Instant;
@@ -88,15 +91,16 @@ use tokio_util::sync::CancellationToken;
 use tracing::Span;
 
 use ruke_contracts::stages::{CitationMap, StageEvent};
+// F13/P7 (brief part 8): the canonical attachment_ref reader (same law the
+// attachment pipeline uses) so this turn's attachment identities can ride
+// the tool-session create RPC. Only IDS cross; the evidence-clue derivation
+// law stays single-owned in TS (lib/server/attachindex/media-hints.ts).
+use ruke_attach::collect_attachment_refs;
 use ruke_skills::lazy::inject_system_before;
 
-use crate::chat::answer_release::{
-    answer_issues, audit_research_answer, build_answer_feedback, diagnose_research_answer,
-};
+use crate::chat::answer_release::{answer_issues, audit_research_answer, diagnose_research_answer};
 use crate::chat::browser_loop::{tool_content, ToolStreamRelay};
-use crate::chat::{
-    error, next_search, next_search::BridgeError, scrubber::ThinkScrubber, sse::ProgressChannel,
-};
+use crate::chat::{error, next_search, next_search::BridgeError, sse::ProgressChannel};
 use crate::AppState;
 
 /// Fallback guidance block ⇔ TS `WEB_TOOL_GUIDANCE`
@@ -115,7 +119,9 @@ const WEB_TOOL_GUIDANCE: &str = "WEB RESEARCH TOOL LAWS FOR THIS TURN:\n\
 - If the tool budget runs out, answer from the evidence you have and state plainly what is still missing. A budget_exhausted or failure envelope is not permission to guess.\n\
 - If every web lookup failed, say so plainly and answer from your own knowledge, clearly labeled as unverified.\n\
 - A failed, blocked or empty lookup is NOT evidence that the fact does not exist: never tell the human it does not exist based on a lookup that failed — say what you searched and what you could not retrieve.\n\
-- Before you answer, account for what you actually retrieved: every key claim no successful search or fetched page supports is unverified background knowledge — label it as such, never as research.";
+- Before you answer, account for what you actually retrieved: every key claim no successful search or fetched page supports is unverified background knowledge — label it as such, never as research.\n\
+ - Scope: these laws govern claims that genuinely need external or current evidence. They do not make this turn a research task, and they never require you to mention searching, sources, tools or capabilities in the answer.\n\
+ - Supplied attachments are primary evidence: the server enforces source scope at dispatch — a web call whose claims the attachments answer comes back REFUSED with the attachment's own passages, so answer from the file. Reach the web for current-world verification beyond the files by declaring external_verification: true; attachments never restrict web use for questions they do not address.";
 
 /// Fallback final directive ⇔ TS `WEB_TOOL_FINAL_DIRECTIVE` (same
 /// byte-parity note as [`WEB_TOOL_GUIDANCE`]).
@@ -158,7 +164,9 @@ fn hold_round_frame(frame: &[u8], held: &mut Vec<Vec<u8>>) -> Option<Vec<u8>> {
     let mut live: Vec<String> = Vec::new();
     let mut park: Vec<String> = Vec::new();
     fn first_choice(v: &Value) -> Option<&Value> {
-        v.get("choices").and_then(Value::as_array).and_then(|a| a.first())
+        v.get("choices")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
     }
     for line in text.split('\n') {
         let Some(rest) = line.strip_prefix("data:") else {
@@ -282,16 +290,22 @@ fn host_of(u: &str) -> Option<String> {
 }
 
 /// Did the turn actually obtain anything? Computed ONLY from server state:
-/// the citation map the pipeline/tools minted, or a successful action in
-/// the ledger snapshot the exec RPCs carried (⇔ TS `retrieveHappened`).
+/// the citation map the pipeline/tools minted, or an action that RAN **and
+/// retrieved something** in the ledger snapshot the exec RPCs carried
+/// (⇔ TS `retrieveHappened`). Brief 2026-11-13: `ok` alone is NOT
+/// retrieval — it is the envelope verdict; a zero-admission search rides
+/// `ok: true, retrieved: 0`, and the R3 check line must still fire. Only
+/// `retrieved > 0` counts.
 fn turn_retrieved(merged: &CitationMap, last_ledger: &Option<Value>) -> bool {
     !merged.is_empty()
         || last_ledger
             .as_ref()
             .and_then(Value::as_array)
             .map(|a| {
-                a.iter()
-                    .any(|r| r.get("ok").and_then(Value::as_bool) == Some(true))
+                a.iter().any(|r| {
+                    r.get("ok").and_then(Value::as_bool) == Some(true)
+                        && r.get("retrieved").and_then(Value::as_i64).unwrap_or(0) > 0
+                })
             })
             .unwrap_or(false)
 }
@@ -301,18 +315,21 @@ fn turn_retrieved(merged: &CitationMap, last_ledger: &Option<Value>) -> bool {
 /// it instead of gating it — audit against the server citation map +
 /// action ledger, and when the audit changes the text ONE
 /// `web:content_revise` frame — `content_cut_to` (UTF-16 code units into
-/// the turn's displayed content) + `content_text` (empty = full
-/// retraction) — replaces everything from the cut on, then the round's
+/// the turn's displayed content) + `content_text` (never empty under the
+/// 2026-11-13 law: the audit corrects text in place and NEVER retracts
+/// live content) — replaces everything from the cut on, then the round's
 /// held terminal frames go out. The turn keeps exactly one finish and one
 /// `[DONE]`, and the live reasoning stream never waited. Returns the
 /// displayed content length (UTF-16 units) after the release — the next
 /// round's cut offset.
-async fn release_round(
+/// The audit half of the release point: correct the round's live text IN PLACE
+/// with one `web:content_revise` frame, and return the displayed content length
+/// (UTF-16 units) after the correction. Never touches held terminal frames.
+async fn audit_round_content(
     ch: &mut ProgressChannel,
     relay: &ToolStreamRelay,
     merged: &CitationMap,
     retrieved: bool,
-    held: &mut Vec<Vec<u8>>,
     round_start_len: usize,
 ) -> usize {
     let mut audited = relay.content.clone();
@@ -326,14 +343,111 @@ async fn release_round(
             ch.stage(&ev).await;
         }
     }
-    for f in held.drain(..) {
-        ch.raw(f).await;
-    }
     round_start_len + utf16_len(&audited)
 }
 
+/// The terminal half (F16, 2026-11-15): release this round's held
+/// `finish_reason`/`[DONE]` frames. Split out of the release point so the
+/// turn's FINAL metadata can ride BEFORE its terminal frames — a `web_meta`
+/// emitted after `[DONE]` only reached the client when the network happened to
+/// coalesce it into the same read (TS mirror: `flushHeld`).
+async fn flush_held(ch: &mut ProgressChannel, held: &mut Vec<Vec<u8>>) {
+    for f in held.drain(..) {
+        ch.raw(f).await;
+    }
+}
+
+async fn release_round(
+    ch: &mut ProgressChannel,
+    relay: &ToolStreamRelay,
+    merged: &CitationMap,
+    retrieved: bool,
+    held: &mut Vec<Vec<u8>>,
+    round_start_len: usize,
+) -> usize {
+    let len = audit_round_content(ch, relay, merged, retrieved, round_start_len).await;
+    flush_held(ch, held).await;
+    len
+}
+
+/// F77 (brief 2026-11-21): the honest failure text when an ordinary turn
+/// stays empty even after the one bounded repair. Byte-identical to the ⇔
+/// TS `EMPTY_ANSWER_MESSAGE`. Content-neutral by construction: it names
+/// the shape (no visible content), never the topic.
+const EMPTY_ANSWER_MESSAGE: &str =
+    "The model returned an empty answer. The turn was retried once and stayed empty — please send the message again.";
+
+/// F77 EMPTY-ANSWER LAW: an ORDINARY terminal — `finish_reason: "stop"`
+/// carrying zero visible answer content for the whole turn and no tool-call
+/// fragments — is not a completed answer. The saved defect shape is
+/// `finish_reason:"stop"` + one `[DONE]` + empty answer: a "successful"
+/// turn with nothing to show. Cancellations ("abort"/"interrupted"),
+/// truncation ("length"), tool-call terminals and upstream failures are
+/// NOT this shape. ⇔ TS `isEmptyOrdinaryTerminal`.
+fn is_empty_ordinary_terminal(relay: &ToolStreamRelay, streamed_total: usize) -> bool {
+    relay.finish.as_deref() == Some("stop")
+        && relay.calls.is_empty()
+        && relay.content.trim().is_empty()
+        && streamed_total == 0
+}
+
+/// F77 EMPTY-ANSWER LAW (⇔ TS `emptyAnswerRepair`): the caller detected an
+/// [`is_empty_ordinary_terminal`] relay. ONE bounded repair per turn:
+/// re-issue the IDENTICAL round payload. The failed attempt streamed zero
+/// answer bytes, so the repair cannot duplicate visible text, and its
+/// parked terminal frames die with the attempt — the repair owns the
+/// terminal, so the stream keeps exactly one `[DONE]`. If the repair lands
+/// empty again (or the round closed), the caller fails the turn honestly
+/// with `EMPTY_ANSWER_MESSAGE` instead of shipping a blank success. No
+/// feedback bytes, no prompt edits: this repairs the zero-byte
+/// stream-completion shape, not a flagged answer (the feedback lifecycle
+/// stays CLOSED, brief 2026-11-13).
+async fn empty_answer_repair(
+    state: &AppState,
+    payload: &Value,
+    url: &str,
+    span: &Span,
+    token: &CancellationToken,
+    ch: &mut ProgressChannel,
+    failed: &ToolStreamRelay,
+    streamed_total: usize,
+    repaired: &mut bool,
+) -> Option<(ToolStreamRelay, Vec<Vec<u8>>)> {
+    if *repaired {
+        return None; // the ONE repair for this turn already happened
+    }
+    *repaired = true;
+    tracing::warn!(
+        parent: span,
+        "answer ended stop with zero visible content; replaying the round once"
+    );
+    // The failed attempt may have streamed INVISIBLE residue (whitespace —
+    // the shape requires trim() == ""). Cut it back through the SAME
+    // in-place revise channel the audit uses, so the repair's answer is the
+    // only displayed text. The guard-shape bytes are not an answer, so this
+    // is NOT a flagged-answer retraction — that lifecycle stays CLOSED
+    // (brief 2026-11-13): a real answer is still never erased.
+    if !failed.content.is_empty() {
+        let mut ev = StageEvent::new("web:content_revise");
+        ev.content_cut_to = Some(streamed_total as u64);
+        ev.content_text = Some(String::new());
+        ch.stage(&ev).await;
+    }
+    match stream_round(state, payload, url, span, token, ch).await {
+        // A Done outcome means stream_round already closed/failed the channel.
+        Round::Done(_) => None,
+        Round::Relay(relay, held) => {
+            if is_empty_ordinary_terminal(&relay, streamed_total) {
+                None // still empty: fail honestly
+            } else {
+                Some((relay, held))
+            }
+        }
+    }
+}
+
 /// One upstream request/response round: serialize `payload`, stream the
-/// scrubbed bytes through a fresh relay, forward complete frames to `ch`.
+/// RAW bytes through a fresh relay, forward complete frames to `ch`.
 /// The request/stream block is the browser loop's verbatim (same error
 /// contract via `error::*`); factored into a helper here because the web
 /// loop runs it both for normal rounds and for the forced final round.
@@ -349,7 +463,9 @@ async fn stream_round(
         Ok(b) => b,
         Err(e) => {
             tracing::error!(parent: span, "web turn payload re-serialize failed: {e}");
-            return Round::Done(Outcome::Failed("Generation failed".to_string()));
+            return Round::Done(Outcome::Failed(format!(
+                "Generation failed (internal payload error: {e})"
+            )));
         }
     };
     let headers = match error::upstream_headers(&state.settings.llm_api_key()) {
@@ -357,6 +473,33 @@ async fn stream_round(
         None => {
             tracing::error!(parent: span, "llm server unreachable");
             return Round::Done(Outcome::Failed(error::unreachable_message(url)));
+        }
+    };
+
+    // §3.1: capacity-1 admission permit for THIS round's upstream request.
+    // `_permit` drops when stream_round RETURNS — i.e. after the response
+    // body has fully drained — so the permit never rides across the
+    // caller's bridge tools_rpc (which may call back IN via the internal
+    // completion route; holding it there would self-deadlock).
+    let _permit = match state.admission.acquire(token).await {
+        Ok(p) => p,
+        Err(ruke_core::admission::AdmissionError::QueueFull) => {
+            tracing::warn!(parent: span, "web round rejected: shared-endpoint queue full");
+            return Round::Done(Outcome::Failed(
+                "Model endpoint is busy; please retry.".to_string(),
+            ));
+        }
+        Err(ruke_core::admission::AdmissionError::Cancelled) => {
+            return Round::Done(Outcome::Aborted);
+        }
+        Err(ruke_core::admission::AdmissionError::HandoffHeld) => {
+            tracing::warn!(
+                parent: span,
+                "web round refused: a document/media job holds the endpoint lease"
+            );
+            return Round::Done(Outcome::Failed(
+                "A document or media job has the model parked; retry in a moment.".to_string(),
+            ));
         }
     };
 
@@ -387,12 +530,14 @@ async fn stream_round(
         return Round::Done(Outcome::Failed("No response body from model".to_string()));
     }
 
-    // Stream the round: scrubbed bytes pass through the relay so tool
-    // calls are assembled out-of-band. Content streams LIVE byte-identical
-    // (streaming reliability law); only terminal frames park in `held`
-    // until the answer text passes the release audit (see
+    // Stream the round: RAW bytes pass through the relay so tool calls are
+    // assembled out-of-band and the audit copy routes `<think>` text to the
+    // reasoning channel ([`ToolStreamRelay`] owns the field splitter; the
+    // frames themselves go to the client byte-verbatim — the client's own
+    // splitter does the same routing for display). Content streams LIVE
+    // byte-identical (streaming reliability law); only terminal frames
+    // park in `held` until the answer text passes the release audit (see
     // [`release_round`]).
-    let mut scrubber = ThinkScrubber::default();
     let mut relay = ToolStreamRelay::new();
     let mut held: Vec<Vec<u8>> = Vec::new();
     let mut aborted = false;
@@ -404,18 +549,15 @@ async fn stream_round(
         };
         match chunk {
             Ok(Some(bytes)) => {
-                let out = scrubber.feed(&bytes);
-                if !out.is_empty() {
-                    for piece in relay.feed(&out) {
-                        if let Some(f) = hold_round_frame(&piece, &mut held) {
-                            ch.raw(f).await;
-                        }
+                for piece in relay.feed(&bytes) {
+                    if let Some(f) = hold_round_frame(&piece, &mut held) {
+                        ch.raw(f).await;
                     }
-                    if ch.is_closed() {
-                        token.cancel();
-                        aborted = true;
-                        break;
-                    }
+                }
+                if ch.is_closed() {
+                    token.cancel();
+                    aborted = true;
+                    break;
                 }
             }
             Ok(None) => break,
@@ -427,14 +569,6 @@ async fn stream_round(
     }
     if aborted {
         return Round::Done(Outcome::Aborted);
-    }
-    let tail = scrubber.finish();
-    if !tail.is_empty() {
-        for piece in relay.feed(&tail) {
-            if let Some(f) = hold_round_frame(&piece, &mut held) {
-                ch.raw(f).await;
-            }
-        }
     }
     if let Some(frame) = relay.finish(&[]) {
         if let Some(f) = hold_round_frame(&frame, &mut held) {
@@ -515,7 +649,8 @@ pub async fn run_web_tool_loop(
                 parent: span,
                 "web tool loop cannot start: the research bridge is not configured"
             );
-            ch.fail("Generation failed").await;
+            ch.fail("The research backend is not running — this turn cannot search the web.")
+                .await;
             return;
         }
     };
@@ -526,6 +661,20 @@ pub async fn run_web_tool_loop(
     // citations, so the session mints from S1; the TS create side numbers
     // journaled-prior aliases clear of that seed and starts the session
     // after the highest prior alias (web-tools-rpc.ts numbering law).
+    // F13/P7 (brief part 8, "connect video evidence to search"): media
+    // evidence must be able to produce REAL search-tool arguments. The ids of
+    // the attachments this turn references ride the create RPC; the TS session
+    // reads their stored indexes and derives bounded, provenance-labelled
+    // clues (visible url / quoted speech / proper noun / scene keyword), which
+    // the TS executors then inject into web_search. Rust forwards identity
+    // only - no second extraction law, so the two transports cannot drift.
+    // Same bound as the TS loop: last 8 messages, at most 3 attachments.
+    let attachment_ids: Vec<String> = payload
+        .get("messages")
+        .and_then(Value::as_array)
+        .map(|messages| turn_attachment_ids(messages))
+        .unwrap_or_default();
+
     let created = match bridge
         .post_json(
             next_search::TOOLS_PATH,
@@ -541,6 +690,9 @@ pub async fn run_web_tool_loop(
                 // mirror). Repair: no gate feeds this path anymore — chat
                 // turns research at the default "any" policy.
                 "freshness": "any",
+                // F13/P7: attachment identities for evidence-derived search
+                // clues (validated fail-closed on the TS side).
+                "attachmentIds": &attachment_ids,
                 // Repair (brief §5): the conversation rides so the session
                 // journals its own findings, and the response carries this
                 // conversation's journaled prior evidence (`priorEvidence`).
@@ -563,7 +715,8 @@ pub async fn run_web_tool_loop(
                 err = %e,
                 "web tool session create failed — the turn cannot run tools"
             );
-            ch.fail("Generation failed").await;
+            ch.fail("The research engine could not start this search — please try again.")
+                .await;
             return;
         }
     };
@@ -577,7 +730,8 @@ pub async fn run_web_tool_loop(
             parent: span,
             "web tool session create returned no sessionId — protocol failure"
         );
-        ch.fail("Generation failed").await;
+        ch.fail("The research engine returned an invalid session — please try again.")
+            .await;
         return;
     }
     let guidance = created
@@ -661,10 +815,6 @@ pub async fn run_web_tool_loop(
     // into the TS session on every exec call (its `Math.max` mirror keeps
     // the TS budget accounting consistent even though Rust drives).
     let mut rounds_used = 0usize;
-    // MHR-D: at most ONE harness-feedback round per turn — a second
-    // diagnosed-bad answer releases through the (still destructive) WS06
-    // audit instead. ⇔ TS `feedbackUsed` in lib/chat/web-tool-loop.ts.
-    let mut feedback_used = false;
     // P3b action-record law: the TS session owns the ledger (every tool
     // action incl. rejections); Rust only carries the latest snapshot the
     // exec RPC returns — it never reconstructs the record itself.
@@ -673,83 +823,104 @@ pub async fn run_web_tool_loop(
     // Streaming offset law (⇔ TS `streamedTotal`): UTF-16 code units of
     // answer content the client has legitimately seen across ALL rounds —
     // the unit `contentCutTo` rides the wire in. Each round starts at
-    // this offset; a released round advances it, a retracted round resets
-    // it. ⇔ JS `String.length`/`slice` semantics (utf16_len).
+    // this offset and a released round advances it. ⇔ JS
+    // `String.length`/`slice` semantics (utf16_len).
     let mut streamed_total = 0usize;
+    // F77: ONE bounded empty-answer repair per turn, across the normal
+    // rounds AND the forced final round (⇔ TS `emptyRepaired`).
+    let mut empty_repaired = false;
     let outcome = 'outer: {
         for round in 0..max_rounds {
             if token.is_cancelled() {
                 break 'outer Outcome::Aborted;
             }
             let round_start_len = streamed_total;
-            let (relay, mut held) = match stream_round(state, &payload, &url, span, token, ch).await
+            let (relay, held) = match stream_round(state, &payload, &url, span, token, ch).await
             {
                 Round::Done(o) => break 'outer o,
                 Round::Relay(r, h) => (r, h),
             };
 
+            // F77 EMPTY-ANSWER GUARD (brief 2026-11-21, ⇔ TS
+            // web-tool-loop.ts): an ordinary stop with zero visible content
+            // is not a completed answer. ONE bounded repair (identical
+            // payload), then an honest failure — never a blank success.
+            let (relay, mut held) = if is_empty_ordinary_terminal(&relay, streamed_total) {
+                match empty_answer_repair(
+                    state,
+                    &payload,
+                    &url,
+                    span,
+                    token,
+                    ch,
+                    &relay,
+                    streamed_total,
+                    &mut empty_repaired,
+                )
+                .await
+                {
+                    Some(rh) => rh,
+                    None => {
+                        tracing::warn!(
+                            parent: span,
+                            round = round + 1,
+                            "empty answer survived the bounded repair; failing the turn honestly"
+                        );
+                        break 'outer Outcome::Failed(EMPTY_ANSWER_MESSAGE.to_string());
+                    }
+                }
+            } else {
+                (relay, held)
+            };
+
             if relay.finish.as_deref() != Some("tool_calls") || relay.calls.is_empty() {
-                // MHR-D evidence-driven next action: diagnose the answer
-                // against SERVER state (citation map + ledger snapshot —
-                // never prose). If anything is wrong the round's text —
-                // already streamed LIVE — is RETRACTED IN PLACE (a revise
-                // frame with empty `contentText` erases this round's
-                // content) and its held terminal frames never reach the
-                // client (the NEXT round owns `[DONE]`); ONE byte-locked
-                // feedback rides into the EXISTING loop and the MODEL
-                // decides. The feedback costs a loop iteration, NOT the
-                // tool budget (rounds_used and the census only count tool
-                // rounds), and needs a spare iteration — never faked at
-                // the round cap. ⇔ TS web-tool-loop.ts completion branch.
+                // The feedback lifecycle is CLOSED (brief 2026-11-13): a
+                // flagged answer is NEVER retracted and the model is NEVER
+                // sent a "[Harness feedback]" report. That lifecycle
+                // silently deleted a live answer and bought a
+                // regeneration round on a heuristic flag, and its report
+                // text claimed the answer "was held back" when in fact
+                // those bytes never reached the human — not a truthful
+                // account. The diagnosis now rides the SERVER LOG ONLY
+                // (internal telemetry: never the human's history, titles
+                // or exports; never model-facing). The release stays the
+                // INTEGRITY audit — release_round strips only
+                // unresolvable [S#] bytes and may prepend the ledger-
+                // computed R3 check line, in place, via one revise frame.
+                // ⇔ TS web-tool-loop.ts completion branch.
                 let ids: HashSet<String> = merged.keys().cloned().collect();
                 let diag = diagnose_research_answer(
                     &relay.content,
                     &ids,
                     turn_retrieved(&merged, &last_ledger),
                 );
-                if answer_issues(&diag) && !feedback_used && round + 1 < max_rounds {
-                    feedback_used = true;
-                    if !relay.content.is_empty() {
-                        let mut ev = StageEvent::new("web:content_revise");
-                        ev.content_cut_to = Some(round_start_len as u64);
-                        ev.content_text = Some(String::new());
-                        ch.stage(&ev).await;
-                    }
-                    streamed_total = round_start_len;
-                    held.clear(); // never emitted: the NEXT round owns [DONE]
-                    tracing::info!(
+                if answer_issues(&diag) {
+                    tracing::warn!(
                         parent: span,
                         round = round + 1,
-                        unresolved = diag.unresolved.len(),
-                        unsupported = diag.unsupported.len(),
+                        unresolved = ?diag.unresolved,
+                        unsupported = ?diag.unsupported,
                         claims_research = diag.claims_research,
-                        "web answer retracted; harness feedback issued"
+                        "web answer diagnosis flagged; released through the integrity audit (server telemetry only — never shown to the human, never sent to the model)"
                     );
-                    let messages = payload
-                        .get_mut("messages")
-                        .and_then(Value::as_array_mut)
-                        .expect("messages array present (tool loop only runs with it)");
-                    messages.push(json!({
-                        "role": "assistant",
-                        "content": if relay.content.is_empty() { Value::Null } else { json!(relay.content) }
-                    }));
-                    messages.push(json!({"role": "user", "content": build_answer_feedback(&diag)}));
-                    continue;
                 }
 
                 // Release point: this round's LIVE-streamed answer text is
                 // checked against server state (citation map + ledger
                 // snapshot — never prose); if the audit changed it, ONE
-                // `web:content_revise` frame corrects it in place before
-                // the held terminal frames go out. The turn ENDS here, so
-                // the offset never advances again (no dead store).
-                // ⇔ TS `releaseRound`.
-                release_round(
+                // `web:content_revise` frame corrects it in place. F16
+                // (2026-11-15) terminal-ownership law: on the ENDING round the
+                // order is revise -> the turn's FINAL grounded metadata ->
+                // exactly one `[DONE]`. Emitting `web_meta` after the held
+                // terminal frames made it arrive only when the network
+                // happened to coalesce it into the same read as `[DONE]`.
+                // The turn ENDS here, so the offset never advances again
+                // (no dead store). ⇔ TS `auditRoundContent` + `flushHeld`.
+                audit_round_content(
                     ch,
                     &relay,
                     &merged,
                     turn_retrieved(&merged, &last_ledger),
-                    &mut held,
                     round_start_len,
                 )
                 .await;
@@ -785,6 +956,7 @@ pub async fn run_web_tool_loop(
                         Some(json!({"toolRounds": rounds_used, "actions": actions}));
                     ch.stage(&ev).await;
                 }
+                flush_held(ch, &mut held).await;
                 break 'outer Outcome::Finished;
             }
 
@@ -976,8 +1148,7 @@ pub async fn run_web_tool_loop(
                         .and_then(|a| a.last());
                     let mut ev = StageEvent::new("web:activity");
                     ev.activity = Some(kind.to_string());
-                    ev.activity_status =
-                        Some(if ok { "completed" } else { "failed" }.to_string());
+                    ev.activity_status = Some(if ok { "completed" } else { "failed" }.to_string());
                     ev.round = Some((round + 1) as u64);
                     ev.detail = rec.and_then(ledger_activity_detail);
                     ev.done = rec.and_then(|r| r.get("retrieved")).and_then(Value::as_u64);
@@ -1057,7 +1228,37 @@ pub async fn run_web_tool_loop(
         let round_start_len = streamed_total;
         match stream_round(state, &payload, &url, span, token, ch).await {
             Round::Done(o) => break 'outer o,
-            Round::Relay(r, mut held) => {
+            Round::Relay(r, held) => {
+                // F77 EMPTY-ANSWER GUARD (⇔ TS final-round mirror): the
+                // forced final round is the normal finish path for a
+                // cap-exhausted turn — an empty ordinary stop there gets the
+                // SAME one bounded repair, then an honest failure.
+                let (r, mut held) = if is_empty_ordinary_terminal(&r, streamed_total) {
+                    match empty_answer_repair(
+                        state,
+                        &payload,
+                        &url,
+                        span,
+                        token,
+                        ch,
+                        &r,
+                        streamed_total,
+                        &mut empty_repaired,
+                    )
+                    .await
+                    {
+                        Some(rh) => rh,
+                        None => {
+                            tracing::warn!(
+                                parent: span,
+                                "empty answer survived the bounded repair; failing the turn honestly"
+                            );
+                            break 'outer Outcome::Failed(EMPTY_ANSWER_MESSAGE.to_string());
+                        }
+                    }
+                } else {
+                    (r, held)
+                };
                 // The forced final answer streams LIVE and gets the SAME
                 // audit + revise treatment as every other round — the
                 // audit law names "the normal finish path" and this path
@@ -1107,17 +1308,142 @@ pub async fn run_web_tool_loop(
     // `_guard` drops here: exactly once.
 }
 
+/// F13/P7 (brief part 8): the attachment identities this turn references,
+/// bounded to the last 8 messages and 3 unique ids (same bound as the TS
+/// loop, `collectTurnAttachmentIds`). Only identities cross the bridge: the
+/// evidence-clue derivation law is single-owned in
+/// `lib/server/attachindex/media-hints.ts`, so both transports ride one rule.
+fn turn_attachment_ids(messages: &[Value]) -> Vec<String> {
+    let tail: &[Value] = if messages.len() > 8 {
+        &messages[messages.len() - 8..]
+    } else {
+        &messages[..]
+    };
+    let mut ids: Vec<String> = Vec::new();
+    for r in collect_attachment_refs(tail) {
+        if !ids.iter().any(|x| *x == r.att_id) {
+            ids.push(r.att_id);
+        }
+        if ids.len() >= 3 {
+            break;
+        }
+    }
+    ids
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // F13/P7 (brief part 8): the create-RPC identity leg. Identities only -
+    // bounded, deduped, validated - because the clue-extraction law is TS-owned
+    // and both transports must ride exactly one rule.
+    fn att_msg(ids: &[&str]) -> Value {
+        json!({
+            "role": "user",
+            "content": ids
+                .iter()
+                .map(|id| json!({"type": "attachment_ref", "att_id": id}))
+                .collect::<Vec<Value>>(),
+        })
+    }
+
+    fn plain_msg() -> Value {
+        json!({"role": "user", "content": [{"type": "text", "text": "keep looking"}]})
+    }
+
+    #[test]
+    fn turn_attachment_ids_empty_without_refs() {
+        assert!(turn_attachment_ids(&[]).is_empty());
+        assert!(turn_attachment_ids(&[plain_msg()]).is_empty());
+    }
+
+    #[test]
+    fn turn_attachment_ids_dedupes_in_first_seen_order_and_caps_at_three() {
+        let msgs = vec![
+            att_msg(&["att_alpha1", "att_alpha1", "att_beta2"]),
+            att_msg(&["att_gamma3", "att_delta4"]),
+        ];
+        assert_eq!(
+            turn_attachment_ids(&msgs),
+            vec!["att_alpha1", "att_beta2", "att_gamma3"]
+        );
+    }
+
+    #[test]
+    fn turn_attachment_ids_only_scans_the_last_eight_messages() {
+        // One attachment nine messages back is stale task scope, not this
+        // turn's evidence - and a stale id must never authorize a fresh search.
+        let mut old: Vec<Value> = vec![att_msg(&["att_oldest1"])];
+        for _ in 0..8 {
+            old.push(plain_msg());
+        }
+        assert_eq!(old.len(), 9);
+        assert!(turn_attachment_ids(&old).is_empty());
+        // The same ref inside the window (8 messages) does ride.
+        let mut fresh: Vec<Value> = vec![att_msg(&["att_oldest1"])];
+        for _ in 0..7 {
+            fresh.push(plain_msg());
+        }
+        assert_eq!(fresh.len(), 8);
+        assert_eq!(turn_attachment_ids(&fresh), vec!["att_oldest1"]);
+    }
+
+    #[test]
+    fn turn_attachment_ids_rejects_malformed_ids() {
+        let msgs = vec![json!({
+            "role": "user",
+            "content": [
+                { "type": "attachment_ref", "att_id": "../../etc/passwd" },
+                { "type": "attachment_ref", "att_id": "att_NOT-HEX" },
+                { "type": "attachment_ref", "att_id": 17 },
+            ]
+        })];
+        assert!(turn_attachment_ids(&msgs).is_empty());
+    }
 
     fn frame(s: &str) -> Vec<u8> {
         s.as_bytes().to_vec()
     }
 
     fn payload_of(bytes: &[u8]) -> Value {
-        serde_json::from_str(std::str::from_utf8(bytes).unwrap().trim_start_matches("data: "))
-            .unwrap()
+        serde_json::from_str(
+            std::str::from_utf8(bytes)
+                .unwrap()
+                .trim_start_matches("data: "),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn turn_retrieved_requires_actually_retrieved_something() {
+        // Brief 2026-11-13: `ok` is the ENVELOPE verdict, not proof of
+        // retrieval — a zero-admission search rides ok:true/retrieved:0 and
+        // must NOT silence the check line. ⇔ TS retrieveHappened tests.
+        let empty = CitationMap::new();
+        assert!(!turn_retrieved(&empty, &None));
+        assert!(!turn_retrieved(
+            &empty,
+            &Some(serde_json::json!([{"ok": true, "retrieved": 0}]))
+        ));
+        assert!(!turn_retrieved(
+            &empty,
+            &Some(serde_json::json!([{"ok": true}]))
+        ));
+        assert!(!turn_retrieved(
+            &empty,
+            &Some(serde_json::json!([{"ok": false, "retrieved": 9}]))
+        ));
+        assert!(turn_retrieved(
+            &empty,
+            &Some(serde_json::json!([{"ok": true, "retrieved": 3}]))
+        ));
+        let mut cites = CitationMap::new();
+        cites.insert(
+            "S1".to_string(),
+            serde_json::json!({ "url": "https://example.com" }),
+        );
+        assert!(turn_retrieved(&cites, &None));
     }
 
     #[test]
@@ -1181,10 +1507,96 @@ mod tests {
 
     #[test]
     fn utf16_len_matches_js_string_length() {
-        // `contentCutTo` ⇔ JS `String.slice` offsets: UTF-16 code units
+        // `content_cut_to` ⇔ JS `String.slice` offsets: UTF-16 code units
         // on both engines, through emoji and Telugu alike.
         assert_eq!(utf16_len("😀"), 2);
         assert_eq!(utf16_len("తెలుగు"), 6);
         assert_eq!(utf16_len("😀తెలుగు"), 8);
+    }
+
+    #[tokio::test]
+    async fn ending_release_orders_audit_then_metadata_then_terminal() {
+        // F16 (2026-11-15) terminal-ownership law, ⇔ the TS pin in
+        // __tests__/chat/web-tool-loop-terminal-ownership.test.ts. The ENDING
+        // round's release sequence is: integrity audit (one revise frame when
+        // it changed the text) → the turn's FINAL grounded `web_meta` → the
+        // round's held finish/`[DONE]` frames. Before the split of `flush_held`
+        // out of the release point, the metadata rode AFTER `[DONE]`, so it
+        // only reached a client when the network happened to coalesce it into
+        // the same read as the sentinel — otherwise it was dead bytes.
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(16);
+        let mut ch = ProgressChannel::new(tx);
+
+        let mut relay = ToolStreamRelay::default();
+        relay.content = "It costs $50 [S9].".to_string();
+        let mut merged = CitationMap::new();
+        merged.insert("S1".to_string(), json!({"url": "https://arborworks.example"}));
+
+        let mut held = vec![
+            frame(r#"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#),
+            frame("data: [DONE]\n\n"),
+        ];
+
+        audit_round_content(&mut ch, &relay, &merged, true, 0).await;
+        let mut ev = StageEvent::new("web_meta");
+        ev.web_citations = Some(merged.clone());
+        ev.research_ledger =
+            Some(json!({"toolRounds": 1, "actions": [{"id": "s-a1", "tool": "web_search", "ok": true}]}));
+        ch.stage(&ev).await;
+        flush_held(&mut ch, &mut held).await;
+        drop(ch);
+
+        let mut wire = String::new();
+        while let Some(b) = rx.recv().await {
+            wire.push_str(std::str::from_utf8(&b).unwrap());
+        }
+
+        let revise = wire
+            .find("web:content_revise")
+            .expect("the dangling alias owes an integrity revise frame");
+        let meta = wire
+            .find("web_meta")
+            .expect("an executed action owes grounded metadata on the wire");
+        let done = wire.rfind("[DONE]").expect("the held terminal frames ride last");
+        assert!(revise < meta, "the revise must precede the final metadata: {wire}");
+        assert!(meta < done, "web_meta must precede the terminal that closes the turn: {wire}");
+        assert_eq!(wire.matches("[DONE]").count(), 1, "exactly one terminal: {wire}");
+        assert!(held.is_empty(), "flush_held drained the parked terminal frames");
+    }
+
+    #[test]
+    fn empty_answer_shape_table() {
+        // F77 EMPTY-ANSWER LAW boundary table (⇔ the TS
+        // web-tool-loop-empty-answer tests): exactly one shape gets the
+        // bounded repair — an ORDINARY terminal ("stop") with zero visible
+        // content for the WHOLE turn and no tool-call fragments. Every
+        // neighbouring shape must stay OUTSIDE the law: cancellations,
+        // truncation, tool rounds, turns with prior visible narration, and
+        // any content-carrying stop. Content-neutral: no phrases, no topics.
+        use crate::chat::browser_loop::CallAcc;
+        fn relay(content: &str, finish: Option<&str>, calls: usize) -> ToolStreamRelay {
+            let mut r = ToolStreamRelay::new();
+            r.content = content.to_string();
+            r.finish = finish.map(str::to_string);
+            for i in 0..calls {
+                r.calls.insert(i, CallAcc::default());
+            }
+            r
+        }
+        // THE shape: empty (or whitespace-only) + "stop" + nothing streamed.
+        assert!(is_empty_ordinary_terminal(&relay("", Some("stop"), 0), 0));
+        assert!(is_empty_ordinary_terminal(&relay("  \n\t", Some("stop"), 0), 0));
+        // NOT the shape:
+        // content-carrying stop — a complete answer;
+        assert!(!is_empty_ordinary_terminal(&relay("Boreal costs $99.", Some("stop"), 0), 0));
+        // earlier rounds already released visible text (streamed_total > 0);
+        assert!(!is_empty_ordinary_terminal(&relay("", Some("stop"), 0), 7));
+        // cancellation and truncation terminals keep their own paths;
+        assert!(!is_empty_ordinary_terminal(&relay("", Some("abort"), 0), 0));
+        assert!(!is_empty_ordinary_terminal(&relay("It costs $50 p", Some("length"), 0), 0));
+        // tool rounds are not answers;
+        assert!(!is_empty_ordinary_terminal(&relay("", Some("tool_calls"), 1), 0));
+        // a terminal that also carries call fragments is mid-tooling, not empty.
+        assert!(!is_empty_ordinary_terminal(&relay("", Some("stop"), 1), 0));
     }
 }

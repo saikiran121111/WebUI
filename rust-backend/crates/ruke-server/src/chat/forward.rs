@@ -6,16 +6,19 @@
 //!   is held for the whole streamed turn and released EXACTLY once —
 //!   `InferenceSlotGuard`'s `Drop` runs on completion, error, abort and
 //!   panic alike),
-//! - stream the upstream body incrementally through the `<think>` scrubber
-//!   into a bounded `mpsc` channel (Rule 8: a slow client suspends the
-//!   upstream read instead of buffering the whole response),
+//! - stream the upstream body RAW into a bounded `mpsc` channel (Rule 8: a
+//!   slow client suspends the upstream read instead of buffering the whole
+//!   response). Raw means RAW: the 2026-11-13 brief §2 retires the Part-4
+//!   byte-scrubber deviation — the transport never decodes, rewrites or
+//!   deletes bytes; the client's own `lib/stream/thinkTags.ts` splitter
+//!   routes `<think>` text inside already-parsed fields (⇔ Rust
+//!   [`super::scrubber::ThinkFieldSplitter`] in the audit relays),
 //! - propagate client abort: `AbortOnDrop` cancels the request's
 //!   cancellation token, the pump's `select!` wakes, dropping the reqwest
 //!   response future/body closes the upstream connection (⇔ `signal.aborted`
 //!   checks + `inner.abort()` in TS),
-//! - never rewrite success bytes: the scrubber only removes `<think>`
-//!   blocks; everything else (including the upstream's own `data: [DONE]`)
-//!   passes byte-verbatim.
+//! - never rewrite success bytes: EVERY byte (including any `<think>`
+//!   markup and the upstream's own `data: [DONE]`) passes byte-verbatim.
 //!
 //! Client-visible failure mapping is in `error.rs`; the two shapes differ
 //! only in HOW the message surfaces (status+JSON body ⇔ `ruke_error` frame).
@@ -36,7 +39,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 use tracing::Span;
 
-use crate::chat::{error, headers::stream_headers, scrubber::ThinkScrubber, sse::ProgressChannel};
+use crate::chat::{error, headers::stream_headers, sse::ProgressChannel};
 use crate::AppState;
 
 /// Bounded pump queue: ~64 upstream chunks max in flight. Backpressure to
@@ -76,7 +79,7 @@ impl<S> Drop for AbortOnDrop<S> {
 }
 
 /// Legacy path (`forwardStream`): returns a real HTTP response carrying the
-/// scrubbed upstream body with `streamHeaders(upstream.content-type)`.
+/// RAW upstream body with `streamHeaders(upstream.content-type)`.
 /// `web_citations`/`search_gate` are the Part-8 web-gate pair (Rule 2.3):
 /// TS passes `(webCitationMap, webCitationMap ? searchGateMeta : null)`,
 /// so the CALLER enforces the pairing — the gate parameter is only ever
@@ -111,6 +114,42 @@ pub async fn forward_legacy(
             return error::json_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 &error::unreachable_message(&url),
+            );
+        }
+    };
+
+    // Brief §3.1: the CAPACITY-1 admission permit for the upstream
+    // generation. Acquired here (just before the POST) and MOVED INTO THE
+    // PUMP below, so it is held across the ENTIRE streamed response —
+    // never released when headers arrive. Early-return paths (non-2xx,
+    // no-body, errors) drop it at fn exit, exactly like `guard`.
+    let permit = match state.admission.acquire(&token).await {
+        Ok(p) => p,
+        Err(ruke_core::admission::AdmissionError::QueueFull) => {
+            tracing::warn!(parent: span, "llm stream rejected: shared-endpoint queue full");
+            return error::json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Model endpoint is busy; please retry.",
+            );
+        }
+        Err(ruke_core::admission::AdmissionError::Cancelled) => {
+            tracing::warn!(parent: span, "llm stream aborted by client");
+            return error::json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &error::unreachable_message(&url),
+            );
+        }
+        Err(ruke_core::admission::AdmissionError::HandoffHeld) => {
+            // Honest, distinct refusal: the model is deliberately parked by
+            // an exclusive document/media job, so waking it here would break
+            // that job's memory/VRAM window. The UI shows this and retries.
+            tracing::warn!(
+                parent: span,
+                "llm stream refused: a document/media job holds the endpoint lease"
+            );
+            return error::json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "A document or media job has the model parked; retry in a moment.",
             );
         }
     };
@@ -172,7 +211,7 @@ pub async fn forward_legacy(
     let pump_mode = decision_mode.to_string();
     tokio::spawn(async move {
         run_pump(
-            upstream, guard, tx, pump_token, pump_span, pump_model, pump_mode,
+            upstream, guard, permit, tx, pump_token, pump_span, pump_model, pump_mode,
         )
         .await;
     });
@@ -190,11 +229,21 @@ pub async fn forward_legacy(
     resp
 }
 
-/// Shared pump loop for both shapes: scrubbed chunks into `tx`, exactly
-/// one guard release, client-abort and mid-error handling.
+/// Shared pump loop for both shapes: RAW upstream chunks into `tx`
+/// (byte-for-byte transport — the 2026-11-13 brief §2 retires the
+/// byte-scrubber deviation: the transport is never rewritten; the client's
+/// own `lib/stream/thinkTags.ts` splitter routes `<think>` text inside
+/// already-parsed fields), exactly one guard release, client-abort and
+/// mid-error handling.
+///
+/// `_permit` is the §3.1 capacity-1 upstream-generation permit: it drops
+/// HERE — when the response body has fully drained or the pump aborted —
+/// never at headers-arrival, so the shared endpoint is exclusively ours for
+/// the ENTIRE streamed response.
 async fn run_pump(
     mut upstream: reqwest::Response,
     _guard: ruke_core::slot::UserTurnGuard,
+    _permit: ruke_core::admission::AdmissionPermit,
     tx: mpsc::Sender<Result<Bytes, io::Error>>,
     token: CancellationToken,
     span: Span,
@@ -202,7 +251,6 @@ async fn run_pump(
     mode: String,
 ) {
     let started = Instant::now();
-    let mut scrubber = ThinkScrubber::default();
     let mut chunks_in = 0u64;
     let mut bytes_out = 0u64;
     let mut aborted = false;
@@ -220,10 +268,9 @@ async fn run_pump(
         match chunk {
             Ok(Some(bytes)) => {
                 chunks_in += 1;
-                let out = scrubber.feed(&bytes);
-                if !out.is_empty() {
-                    bytes_out += out.len() as u64;
-                    if tx.send(Ok(Bytes::from(out))).await.is_err() {
+                if !bytes.is_empty() {
+                    bytes_out += bytes.len() as u64;
+                    if tx.send(Ok(bytes)).await.is_err() {
                         // the response body is gone ⇒ the client disconnected
                         aborted = true;
                         break;
@@ -247,11 +294,8 @@ async fn run_pump(
     if aborted {
         tracing::warn!(parent: &span, "llm stream aborted by client");
     } else if !failed {
-        let tail = scrubber.finish();
-        if !tail.is_empty() {
-            bytes_out += tail.len() as u64;
-            let _ = tx.send(Ok(Bytes::from(tail))).await;
-        }
+        // No scrubber tail: the transport never buffers or rewrites bytes,
+        // so whatever arrived is exactly what the client saw.
         tracing::info!(
             parent: &span,
             model = model.as_str(),
@@ -262,10 +306,21 @@ async fn run_pump(
             "llm stream complete"
         );
     }
+
+    // ORDERED teardown (R02/R05 law: never admit the next request while the
+    // previous generation's upstream is still open). Rust drops function
+    // parameters in REVERSE declaration order, so `_permit` — declared AFTER
+    // `upstream` — would otherwise be released BEFORE the (abandoned) upstream
+    // response is dropped, letting a queued request reach the shared endpoint
+    // while the old connection/handler is still alive. Dropping `upstream`
+    // explicitly closes our side of that connection first; the permit is
+    // released only afterwards.
+    drop(upstream);
+
     // `_guard` drops HERE: exactly once, on every exit path.
 }
 
-/// Progress path (`forwardStreamInto`): pumps scrubbed bytes into the
+/// Progress path (`forwardStreamInto`): pumps RAW bytes into the
 /// `ProgressChannel`; every failure is a `ruke_error` frame with the SAME
 /// message the legacy path puts in its JSON body.
 pub async fn forward_into(
@@ -290,6 +345,32 @@ pub async fn forward_into(
         None => {
             tracing::error!(parent: span, "llm server unreachable");
             ch.fail(&error::unreachable_message(&url)).await;
+            return;
+        }
+    };
+
+    // §3.1: capacity-1 upstream permit, named `_permit` so it lives to the
+    // END of the function — held across the whole inline pump, released
+    // exactly once on every exit path (mirrors `_guard` above).
+    let _permit = match state.admission.acquire(token).await {
+        Ok(p) => p,
+        Err(ruke_core::admission::AdmissionError::QueueFull) => {
+            tracing::warn!(parent: span, "llm stream rejected: shared-endpoint queue full");
+            ch.fail("Model endpoint is busy; please retry.").await;
+            return;
+        }
+        Err(ruke_core::admission::AdmissionError::Cancelled) => {
+            tracing::warn!(parent: span, "llm stream aborted by client");
+            ch.close();
+            return;
+        }
+        Err(ruke_core::admission::AdmissionError::HandoffHeld) => {
+            tracing::warn!(
+                parent: span,
+                "llm stream refused: a document/media job holds the endpoint lease"
+            );
+            ch.fail("A document or media job has the model parked; retry in a moment.")
+                .await;
             return;
         }
     };
@@ -328,7 +409,6 @@ pub async fn forward_into(
     }
 
     let started = Instant::now();
-    let mut scrubber = ThinkScrubber::default();
     let mut chunks_in = 0u64;
     let mut bytes_out = 0u64;
     let mut aborted = false;
@@ -345,10 +425,9 @@ pub async fn forward_into(
         match chunk {
             Ok(Some(bytes)) => {
                 chunks_in += 1;
-                let out = scrubber.feed(&bytes);
-                if !out.is_empty() {
-                    bytes_out += out.len() as u64;
-                    ch.raw(out).await;
+                if !bytes.is_empty() {
+                    bytes_out += bytes.len() as u64;
+                    ch.raw(bytes.to_vec()).await;
                     if ch.is_closed() {
                         // the client is gone (write failed): stop reading
                         // upstream — ⇔ inner.abort() closing the fetch
@@ -371,11 +450,7 @@ pub async fn forward_into(
         tracing::warn!(parent: span, "llm stream aborted by client");
         ch.close();
     } else {
-        let tail = scrubber.finish();
-        if !tail.is_empty() {
-            bytes_out += tail.len() as u64;
-            ch.raw(tail).await;
-        }
+        // No scrubber tail — raw transport, nothing is held back.
         tracing::info!(
             parent: span,
             model,

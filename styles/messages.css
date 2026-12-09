@@ -1,0 +1,292 @@
+/* ── RUKE message surfaces — V7 migration (2026-12-09) ────────────────
+ * Chat-message frame: user bubble, assistant mark + body column,
+ * msg-tools row, reasoning block, note surfaces, edit modal.
+ * Prose typography lives in markdown.css (.msg-content); this file
+ * carries the message chrome around it.
+ *
+ * Values are the V7 FINAL effective layer (:1486 chat-stage/assistant/
+ * bubble, :1520 black bubble, :1537 reading stack, :1555–1556 message/
+ * bubble/msg-tools metrics, :1559–1571 reasoning block, :1653 msg-tools
+ * final) adapted to the app's real mechanisms:
+ *   - the reasoning trigger stays a real <button class="thinking-trigger">
+ *     with "View reasoning"/"Hide reasoning" (reasoning-test.spec clicks
+ *     button:has-text), not V7's <details>/<summary>;
+ *   - .thinking-expanded + thinking-copy-btn testids survive verbatim;
+ *   - .reasoning-block carries data-state so tokens.css's
+ *     [data-show-reasoning="false"] hide law and the V7 pulse dot work;
+ *   - density overrides for .message live in tokens.css. */
+
+/* Message frame — V7 :86 + :1555 (margin-bottom 28; density in tokens). */
+.message { display: flex; gap: 14px; margin: 0 0 28px; }
+
+/* ── User message ─────────────────────────────────────────────────── */
+.user-message { justify-content: flex-end; align-items: flex-start; gap: 8px; }
+
+.bubble-user {
+  max-width: 85%;
+  background: var(--theme-bubble);
+  color: var(--theme-bubble-text);
+  border-radius: 17px 17px 5px 17px;
+  padding: 12px 16px;
+  font-family: var(--ruke-reading);
+  font-size: calc(14px * var(--ui-scale, 1));
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+/* Attachment / pasted-URL chips inside the bubble. */
+.bubble-chip {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--theme-text) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--theme-text) 12%, transparent);
+  color: color-mix(in srgb, var(--theme-text) 70%, transparent);
+}
+a.bubble-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+a.bubble-chip:hover {
+  background: color-mix(in srgb, var(--theme-text) 12%, transparent);
+  color: var(--theme-text);
+}
+
+.bubble-chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+/* Long-message collapse toggle (testid user-msg-toggle; Show more/less). */
+.user-msg-toggle {
+  display: flex; align-items: center; gap: 4px;
+  margin-top: 6px; padding: 0; border: 0; background: transparent;
+  color: color-mix(in srgb, var(--theme-text) 55%, transparent);
+  font-size: 11px; font-weight: 500; cursor: pointer;
+  transition: color var(--t-fast) ease;
+}
+.user-msg-toggle:hover { color: var(--theme-text); }
+.user-msg-toggle svg { transition: transform 150ms ease; }
+
+/* Edit button — outside the bubble, revealed on hover/focus (kept from
+   the pre-V7 UX; edit-stop-collapse.spec drives it via aria-label). */
+.msg-edit-btn {
+  display: flex; align-items: center; justify-content: center;
+  flex-shrink: 0; margin-top: 2px; padding: 6px;
+  border: 0; border-radius: 8px; background: transparent;
+  color: var(--theme-muted); cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--t-fast) ease, background var(--t-fast) ease, color var(--t-fast) ease;
+}
+.user-message:hover .msg-edit-btn, .msg-edit-btn:focus-visible { opacity: 1; }
+.msg-edit-btn:hover { background: var(--theme-hover); color: var(--theme-text); }
+.msg-edit-btn .ui-icon { width: 14px; height: 14px; }
+
+/* ── Assistant message ────────────────────────────────────────────── */
+.message.assistant { gap: 14px; }
+
+/* 23px mark holding the 18px Ruke glyph (V7 :1486 + :1555 final). */
+.assistant-mark {
+  width: 23px; height: 23px; flex: 0 0 23px; margin-top: 3px;
+  display: grid; place-items: center;
+  color: var(--theme-text-soft);
+}
+.assistant-mark .ruke-logo-svg { width: 18px; height: 18px; }
+
+.message-body { flex: 1; min-width: 0; }
+
+/* Used-skill pill (app surface — testid used-skill-pill, skills.spec). */
+.used-skill-row {
+  display: flex; align-items: center; gap: 6px;
+  margin-bottom: 8px; font-size: 12px; font-weight: 500;
+  color: var(--theme-muted-2);
+}
+.used-skill-icon { width: 14px; height: 14px; color: var(--theme-muted); }
+.used-skill-name { color: var(--theme-text-soft); }
+
+/* Note surfaces: turn error (symbol + label, no red — error law). */
+.msg-note {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 12px 16px; border-radius: 12px; margin-bottom: 12px;
+  background: color-mix(in srgb, var(--theme-text) 3.5%, transparent);
+  border: 1px solid var(--theme-border);
+}
+.msg-note-icon { width: 16px; height: 16px; flex: none; margin-top: 2px; color: var(--theme-muted); }
+.msg-note-text { font-size: 14px; color: var(--theme-text-soft); }
+
+/* Tool-call rows. */
+.tool-call-list { display: grid; gap: 6px; margin-bottom: 12px; }
+.tool-call-row {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 8px 12px; border-radius: 8px; font-size: 12px;
+  background: color-mix(in srgb, var(--theme-text) 2.5%, transparent);
+  border: 1px solid var(--theme-border);
+}
+.tool-call-name { color: var(--theme-muted); }
+.tool-call-args { margin-left: 8px; font-size: 10px; color: var(--theme-muted-2); }
+.tool-call-flag { width: 12px; height: 12px; flex: none; color: var(--theme-muted); }
+
+/* Streaming caret. */
+.stream-cursor {
+  display: inline-block; width: 2px; height: 16px; margin-left: 2px;
+  background: var(--theme-text);
+}
+
+/* ── Reasoning block (V7 :1559–1571, button mechanism) ───────────── */
+.reasoning-block {
+  margin: 0 0 12px; max-width: 100%;
+  color: var(--theme-muted);
+  font-family: var(--ruke-reading);
+  font-size: 12.5px; line-height: 1.5;
+}
+
+.thinking-trigger {
+  display: inline-flex; align-items: center; gap: 8px;
+  min-height: 25px; padding: 2px 6px 2px 0;
+  border: 0; border-radius: 5px; background: transparent;
+  color: var(--theme-muted);
+  font-size: 12.5px; line-height: 1.5; font-weight: 400;
+  cursor: pointer; user-select: none;
+  transition: color var(--t-fast) ease;
+}
+.thinking-trigger:hover { color: var(--theme-text-soft); }
+
+.reasoning-state-dot {
+  width: 5px; height: 5px; border-radius: 50%;
+  background: currentColor; flex: 0 0 5px; opacity: 0.65;
+}
+.reasoning-chevron {
+  width: 13px; height: 13px; flex: 0 0 13px;
+  opacity: 0.7; stroke-width: 1.5;
+  transition: transform 0.18s ease;
+}
+.thinking-trigger[aria-expanded="true"] .reasoning-chevron { transform: rotate(90deg); }
+
+.reasoning-elapsed {
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+  color: var(--theme-muted-2); font-size: 12px;
+}
+
+.reasoning-block[data-state="active"] .reasoning-state-dot {
+  animation: ruke-think 1.55s ease-in-out infinite; opacity: 1;
+}
+.reasoning-block[data-state="active"] .thinking-trigger { color: var(--theme-text-soft); }
+@keyframes ruke-think {
+  0%, 100% { opacity: 0.35; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.12); }
+}
+
+/* Expanded panel — motion.div animates height/margin (stream-follow law);
+   the rail + type come from .reasoning-detail (V7 :1564). */
+.reasoning-detail {
+  margin: 0 0 14px 2px;
+  border-left: 1px solid var(--theme-border-strong);
+  padding: 2px 0 3px 14px;
+  max-width: 680px;
+  font-size: 13px; line-height: 1.65;
+  color: var(--theme-muted);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
+.thinking-copy-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  margin-top: 2px; padding: 4px 8px;
+  border: 0; border-radius: 6px; background: transparent;
+  color: var(--theme-muted); font-size: 11px; cursor: pointer;
+  transition: background var(--t-fast) ease, color var(--t-fast) ease;
+}
+.thinking-copy-btn:hover { background: var(--theme-hover); color: var(--theme-text); }
+.thinking-copy-btn.is-copied { color: var(--theme-text-soft); }
+.thinking-copy-btn.is-failed { color: var(--theme-muted-2); }
+.thinking-copy-btn .ui-icon { width: 12px; height: 12px; }
+
+/* ── msg-tools row (V7 :1653 final; .wr-action keeps web-results.css) ─ */
+.msg-tools {
+  display: flex; align-items: center; flex-wrap: wrap;
+  gap: 1px; margin-top: 8px; margin-left: -4px;
+}
+.msg-copy-btn {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  height: 30px; min-width: 31px; padding: 0 8px;
+  border: 0; border-radius: 6px; background: transparent;
+  color: var(--theme-muted); font-size: 12px; cursor: pointer;
+  transition: background var(--t-fast) ease, color var(--t-fast) ease;
+}
+.msg-copy-btn:hover { background: var(--theme-hover); color: var(--theme-text); }
+.msg-copy-btn.is-copied { color: var(--theme-text-soft); }
+.msg-copy-btn.is-failed { color: var(--theme-muted-2); }
+.msg-copy-btn .ui-icon { width: 14px; height: 14px; }
+
+/* ── Citations block (answer footer sources) ──────────────────────── */
+.citations-block {
+  display: grid; gap: 6px;
+  margin-top: 16px; padding-top: 12px;
+  border-top: 1px solid var(--theme-border);
+}
+.citations-heading {
+  font-size: 10px; font-weight: 600; text-transform: uppercase;
+  letter-spacing: 0.08em; color: var(--theme-muted-2);
+}
+.citation-row {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 8px; border-radius: 8px;
+  transition: background var(--t-fast) ease;
+}
+.citation-row:hover { background: var(--theme-hover); }
+.citation-index { font-size: 12px; font-weight: 500; color: var(--theme-muted); flex-shrink: 0; }
+.citation-body { flex: 1; min-width: 0; }
+.citation-title {
+  font-size: 12px; color: var(--theme-text-soft);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.citation-row:hover .citation-title { color: var(--theme-text); }
+.citation-domain { font-size: 10px; color: var(--theme-muted-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.citation-ext { width: 12px; height: 12px; flex-shrink: 0; margin-top: 2px; color: var(--theme-muted-2); }
+
+/* ── Edit modal (ChatMessage EditModal) ───────────────────────────── */
+.edit-modal-backdrop {
+  position: fixed; inset: 0;
+  background: var(--theme-overlay);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+}
+.edit-modal-panel { box-shadow: var(--shadow-lg); }
+.edit-modal-textarea {
+  width: 100%;
+  background: transparent;
+  color: var(--theme-text-soft);
+  font-size: 14px; line-height: 1.6;
+  outline: none; resize: none;
+  padding: 16px 16px 12px;
+}
+.edit-modal-textarea::placeholder { color: var(--theme-muted); }
+.edit-modal-footer {
+  display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+  padding: 12px 16px; border-top: 1px solid var(--theme-border);
+}
+.edit-modal-cancel {
+  padding: 6px 12px; font-size: 12px; font-weight: 500;
+  border: 0; border-radius: 8px; background: transparent;
+  color: var(--theme-muted); cursor: pointer;
+  transition: background var(--t-fast) ease, color var(--t-fast) ease;
+}
+.edit-modal-cancel:hover { background: var(--theme-hover); color: var(--theme-text); }
+/* Filled save — same law as the composer send (theme-text plate,
+   theme-workspace ink; disabled = hover plate + muted, full opacity). */
+.edit-modal-save {
+  padding: 6px 14px; font-size: 12px; font-weight: 500;
+  border: 0; border-radius: 8px; cursor: pointer;
+  background: var(--theme-text); color: var(--theme-workspace);
+  transition: background var(--t-fast) ease, color var(--t-fast) ease;
+}
+.edit-modal-save:disabled {
+  background: var(--theme-hover); color: var(--theme-muted);
+  opacity: 1; cursor: default;
+}
+
+/* ── Responsive (V7 :1576) ────────────────────────────────────────── */
+@media (max-width: 800px) {
+  .message.assistant { gap: 10px; }
+  .assistant-mark { width: 19px; height: 19px; flex-basis: 19px; }
+  .assistant-mark .ruke-logo-svg { width: 16px; height: 16px; }
+}
+
+/* ── Chat column (V7 :1553 final; fluid override in tokens.css) ───── */
+.chat-column {
+  width: 100%;
+  max-width: min(var(--reading-max), 920px);
+  margin-inline: auto;
+}

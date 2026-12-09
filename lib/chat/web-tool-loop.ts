@@ -16,7 +16,10 @@
  *   `WEB_TOOL_GUIDANCE` system block, injected in the same slot the skill
  *   block uses (before the last user turn — ⇔ Rust
  *   `inject_system_before(messages, last_user_idx, WEB_TOOL_GUIDANCE)`);
- * - upstream SSE is think-scrubbed and forwarded verbatim EXCEPT the round's
+ * - upstream SSE is forwarded RAW (2026-11-13 brief §2: no per-chunk
+ *   decode/scrub; the relay's field splitter routes `<think>` text to a
+ *   reasoning copy for the audit, the client's own splitter does it for
+ *   display) EXCEPT the round's
  *   `data: [DONE]` is swallowed when that round ended in
  *   `finish_reason: "tool_calls"` — each round is a fresh upstream request
  *   and only the FINAL round's `[DONE]` may reach the client (the frozen
@@ -42,7 +45,9 @@
 import { childLogger } from "../server/logger";
 import { injectSystemBefore } from "../skills/lazy";
 import { beginUserTurn, endUserTurn } from "../server/inference-busy";
-import { llmApiUrl, llmApiKey } from "../server/settings";
+import { llmApiUrl } from "../server/settings";
+import { sharedUpstreamStream } from "../server/upstream-bridge";
+import { createThinkSplitter } from "../stream/thinkTags";
 import {
   makeWebToolSession,
   seedSessionSourceAliases,
@@ -57,6 +62,14 @@ import {
   type WebToolDepth,
 } from "../web-search/tools";
 import { retrievalModeForFreshness } from "../web-search/types";
+// F13/P7 (brief part 8): media evidence must be able to drive the ACTUAL
+// search-tool arguments, not only the attachment text block. Deriving the
+// clues HERE covers BOTH transports, because tool execution is this TS layer
+// (the Rust loop asks the same create-RPC) - one implementation, no forked law.
+import {
+  collectTurnAttachmentIds,
+  hintsForAttachments,
+} from "../server/attachindex/media-hints";
 // Repair (brief 2026-11-05 §5): follow-up turns rehydrate from the WS05
 // research journal INSIDE the loop — the loop is now the only research
 // entry for chat turns, so state retention lives here, not behind a gate.
@@ -72,8 +85,7 @@ import {
 // laws; a prompt is not enforcement. ⇔ Rust chat/answer_release.rs.
 import {
   auditResearchAnswer,
-  answerFeedbackNeeded,
-  buildAnswerFeedback,
+  answerIssues,
   diagnoseResearchAnswer,
 } from "./answer-release";
 import type { StageEvent } from "../types";
@@ -100,40 +112,20 @@ export const WEB_TOOL_GUIDANCE =
   "- If the tool budget runs out, answer from the evidence you have and state plainly what is still missing. A budget_exhausted or failure envelope is not permission to guess.\n" +
   "- If every web lookup failed, say so plainly and answer from your own knowledge, clearly labeled as unverified.\n" +
   "- A failed, blocked or empty lookup is NOT evidence that the fact does not exist: never tell the human it does not exist based on a lookup that failed — say what you searched and what you could not retrieve.\n" +
-  "- Before you answer, account for what you actually retrieved: every key claim no successful search or fetched page supports is unverified background knowledge — label it as such, never as research.";
+  "- Before you answer, account for what you actually retrieved: every key claim no successful search or fetched page supports is unverified background knowledge — label it as such, never as research.\n" +
+  "- Scope: these laws govern claims that genuinely need external or current evidence. They do not make this turn a research task, and they never require you to mention searching, sources, tools or capabilities in the answer.\n" +
+  "- Supplied attachments are primary evidence: the server enforces source scope at dispatch — a web call whose claims the attachments answer comes back REFUSED with the attachment's own passages, so answer from the file. Reach the web for current-world verification beyond the files by declaring external_verification: true; attachments never restrict web use for questions they do not address.";
 
 // ⇔ Rust `WEB_TOOL_FINAL_DIRECTIVE`.
 export const WEB_TOOL_FINAL_DIRECTIVE =
   "TOOL BUDGET EXHAUSTED — no further tool calls are available. Answer the human's request now from the evidence already gathered. State plainly which facts remain unverified, and never invent them.";
 
-/* ── per-chunk helpers (copies of route.ts's — the route module cannot be
-   imported from lib, and the semantics must match the passthrough path
-   byte-for-byte; ⇔ Rust `scrubber::ThinkScrubber` + `error::upstream_headers`) */
-
-const OPEN = "<think>";
-const CLOSE = "</think>";
-
-function scrubThinkTags(text: string): string {
-  const parts: string[] = [];
-  let i = 0;
-  while (i < text.length) {
-    const open = text.indexOf(OPEN, i);
-    if (open === -1) { parts.push(text.slice(i)); break; }
-    parts.push(text.slice(i, open));
-    const close = text.indexOf(CLOSE, open + OPEN.length);
-    if (close === -1) break; // unterminated — drop from open onwards
-    i = close + CLOSE.length;
-  }
-  return parts.join("");
-}
-
-function upstreamHeaders(): Record<string, string> {
-  return {
-    "Content-Type": "application/json",
-    Authorization: "Bearer " + llmApiKey(),
-    Accept: "text/event-stream",
-  };
-}
+/* ── Upstream transport lives behind ONE door: sharedUpstreamStream in
+   lib/server/upstream-bridge (Brief §3.1). The old upstreamHeaders()/raw
+   fetch copy of route.ts is GONE — headers, the bearer key, and the
+   capacity-1 admission are the door's job. (The 2026-11-13 brief §2 law
+   stands too: transport is raw; the relay below routes `<think>` text
+   inside parsed delta.content for the audit copy.) */
 
 /** ⇔ `browser_loop.rs MAX_TOOL_RESULT_CHARS` — one shared cap for both
  * tool loops, declared locally to keep lib/chat independent of the Rust
@@ -164,14 +156,24 @@ interface CallAcc {
 
 /**
  * Assembles one round's upstream SSE stream: forwards complete frames
- * verbatim, accumulates assistant text + tool-call fragments, and decides
- * which `data: [DONE]` frames reach the client. Direct mirror of the Rust
- * relay in `browser_loop.rs` (frame split at the first `\n\n`, swallow rule
- * `!(sawDone && finish === "tool_calls")`, fragments merged by index).
+ * verbatim, accumulates the think-routed assistant text + tool-call
+ * fragments, and decides which `data: [DONE]` frames reach the client.
+ * Direct mirror of the Rust relay in `browser_loop.rs` (frame split at the
+ * first `\n\n`, swallow rule `!(sawDone && finish === "tool_calls")`,
+ * fragments merged by index, `<think>` field splitter for the audit copy).
  */
 class ToolStreamRelay {
   private buf: Uint8Array = new Uint8Array(0);
   content = "";
+  /** Think text routed out of `<think>` blocks inside `delta.content`
+   *  (never deleted, never part of the answer — ⇔ Rust `reasoning`). */
+  reasoning = "";
+  /** Per-round field splitter ⇔ the client's connection-scoped splitter
+   *  (lib/stream/parser.ts). Edge note: a partial tag parked at a ROUND
+   *  boundary is released as literal text by this flush, while the
+   *  client's splitter still holds it across rounds — documented,
+   *  pathological-only divergence. */
+  private think = createThinkSplitter();
   calls = new Map<number, CallAcc>();
   finish: string | null = null;
 
@@ -221,7 +223,14 @@ class ToolStreamRelay {
     if (typeof choice.finish_reason === "string") this.finish = choice.finish_reason;
     const delta = choice.delta;
     if (!delta || typeof delta !== "object") return;
-    if (typeof delta.content === "string") this.content += delta.content;
+    if (typeof delta.content === "string") {
+      // Route `<think>` text BEFORE it enters either audit copy (⇔ Rust
+      // `ToolStreamRelay::absorb_delta`): the answer copy stays clean and
+      // matches what the client's splitter displays; the text is kept.
+      const split = this.think(delta.content);
+      this.content += split.content;
+      this.reasoning += split.reasoning;
+    }
     if (Array.isArray(delta.tool_calls)) {
       for (const frag of delta.tool_calls) {
         const index = typeof frag?.index === "number" ? frag.index : 0;
@@ -242,6 +251,12 @@ class ToolStreamRelay {
   /** Flush the unterminated remainder of the stream (servers close right
    * after the final `[DONE]` with no trailing blank line). */
   finishFrame(tail: Uint8Array): Uint8Array | null {
+    // Release anything the think splitter holds back (partial tag at
+    // stream end is literal text of the CURRENT channel; ⇔ Rust
+    // `finish()` flushing `think`).
+    const flushed = this.think.flush();
+    this.content += flushed.content;
+    this.reasoning += flushed.reasoning;
     if (tail.length > 0) {
       const merged = new Uint8Array(this.buf.length + tail.length);
       merged.set(this.buf, 0);
@@ -429,7 +444,13 @@ async function streamRound(
 ): Promise<RoundOutcome> {
   const body = JSON.stringify(payload);
   try {
-    const upstream = await fetch(llmApiUrl(), { method: "POST", headers: upstreamHeaders(), body, signal });
+    // Brief §3.1: shared-endpoint door (TS-only-mode loop; Rust mode runs
+    // the loop in ruke-server with its own admission). The round's permit
+    // releases when the RESPONSE fully drains (the reader loop below ends)
+    // — strictly BEFORE tool executors and their jsonCompletion/gate
+    // calls run, so a helper generation can never nest inside a held
+    // permit (the deadlock law, TS mirror).
+    const upstream = await sharedUpstreamStream({ body, signal, label: "web-tool-round" });
     if (!upstream.ok) {
       const errText = await upstream.text().catch(() => "");
       log.error({ model, status: upstream.status }, `web round upstream error: ${errText.slice(0, 200)}`);
@@ -450,9 +471,9 @@ async function streamRound(
       const { value, done } = await reader.read();
       if (done) break;
       if (!value) continue;
-      // Same per-chunk think-tag scrubber as forwardStreamInto.
-      const bytes = new TextEncoder().encode(scrubThinkTags(new TextDecoder().decode(value)));
-      for (const piece of relay.feed(bytes)) {
+      // RAW passthrough (2026-11-13 brief §2, same law as
+      // forwardStreamInto): bytes go to the relay untouched.
+      for (const piece of relay.feed(value)) {
         const f = holdRoundFrame(piece, held);
         if (f) ch.raw(f);
       }
@@ -474,6 +495,8 @@ async function streamRound(
     if ((err as Error)?.name === "AbortError") {
       log.warn({ model }, "web tool loop stream aborted by client");
       ch.close();
+    } else if ((err as Error)?.name === "UpstreamBusyError") {
+      ch.fail((err as Error).message);
     } else {
       const host = (() => { try { return new URL(llmApiUrl()).host; } catch { return "the configured port"; } })();
       log.error({ model, err: (err as Error).message }, "llm server unreachable");
@@ -484,10 +507,77 @@ async function streamRound(
 }
 
 /**
- * Run the model-facing web research turn. Owns the busy-slot claim for the
- * whole loop and closes/fails the channel exactly once — the route never
- * calls `forwardStreamInto` after this returns.
+ * F77 (brief 2026-11-21): the honest failure text when an ordinary turn
+ * stays empty even after the one bounded repair. Byte-identical to the ⇔
+ * Rust `EMPTY_ANSWER_MESSAGE`. Content-neutral by construction: it names
+ * the shape (no visible content), never the topic.
  */
+const EMPTY_ANSWER_MESSAGE =
+  "The model returned an empty answer. The turn was retried once and stayed empty — please send the message again.";
+
+/**
+ * F77 EMPTY-ANSWER LAW: an ORDINARY terminal — `finish_reason: "stop"`
+ * carrying ZERO visible answer content for the whole turn and no tool-call
+ * fragments — is not a completed answer. The saved defect shape is
+ * `finishReason:"stop"` + one `[DONE]` + answer "": the client rendered a
+ * "successful" turn with nothing to show, and offline scoring logged a
+ * blank. Cancellations ("abort"/"interrupted"), truncation ("length"),
+ * tool-call terminals and upstream failures are NOT this shape and keep
+ * their existing paths. `streamedTotal === 0` means no earlier round of
+ * this turn released visible text either. ⇔ Rust `is_empty_ordinary_terminal`.
+ */
+function isEmptyOrdinaryTerminal(relay: ToolStreamRelay, streamedTotal: number): boolean {
+  return (
+    relay.finish === "stop" &&
+    relay.calls.size === 0 &&
+    relay.content.trim() === "" &&
+    streamedTotal === 0
+  );
+}
+
+/**
+ * F77 EMPTY-ANSWER LAW (⇔ Rust `empty_answer_repair`): the caller detected
+ * an [[isEmptyOrdinaryTerminal]] relay. ONE bounded repair per turn:
+ * re-issue the IDENTICAL round payload. The failed attempt streamed zero
+ * answer bytes, so the repair cannot duplicate visible text, and its parked
+ * terminal frames die with the attempt — the repair owns the terminal, so
+ * the stream keeps exactly one `[DONE]`. If the repair lands empty again
+ * (or the round closed), the turn must FAIL: the caller emits
+ * `EMPTY_ANSWER_MESSAGE` through `ch.fail` instead of shipping a blank
+ * success. No harness-feedback bytes, no prompt edits: this repairs the
+ * zero-byte stream-completion shape, not a flagged answer (the feedback
+ * lifecycle stays CLOSED, brief 2026-11-13).
+ * Returns the relay + parked frames to release, or null when the turn fails.
+ */
+async function emptyAnswerRepair(
+  payload: any,
+  model: string,
+  signal: AbortSignal | undefined,
+  ch: WebProgressChannel,
+  failed: ToolStreamRelay,
+  streamedTotal: number,
+  repaired: { done: boolean },
+): Promise<{ relay: ToolStreamRelay; held: Uint8Array[] } | null> {
+  if (repaired.done) return null; // the ONE repair for this turn already happened
+  repaired.done = true;
+  log.warn(
+    { model },
+    "answer ended stop with zero visible content; replaying the round once",
+  );
+  // The failed attempt may have streamed INVISIBLE residue (whitespace —
+  // the shape requires trim() === ""). Cut it back through the SAME
+  // in-place revise channel the audit uses, so the repair's answer is the
+  // only displayed text. The guard-shape bytes are not an answer, so this
+  // is NOT a flagged-answer retraction — that lifecycle stays CLOSED
+  // (brief 2026-11-13): a real answer is still never erased.
+  if (failed.content !== "") {
+    ch.stage({ stage: "web:content_revise", contentCutTo: streamedTotal, contentText: "" });
+  }
+  const res = await streamRound(payload, model, signal, ch);
+  if (res.kind !== "relay") return null; // streamRound already closed/failed the channel
+  if (isEmptyOrdinaryTerminal(res.relay, streamedTotal)) return null; // still empty: fail honestly
+  return { relay: res.relay, held: res.held };
+}
 export async function runWebToolLoop(opts: WebToolLoopOptions): Promise<void> {
   const { payload, lastUserIdx, fullText, model, depth, signal, ch } = opts;
 
@@ -520,7 +610,12 @@ export async function runWebToolLoop(opts: WebToolLoopOptions): Promise<void> {
         : null;
     let priorBlock = "";
     if (conversation) {
-      const priorTurns = selectPriorEvidence(readResearchJournal(conversation.id), fullText);
+      // §5 (brief L193) evidence-reuse recheck: the gate's freshness band
+      // rides into the selector so prior evidence must be temporally
+      // applicable to THIS ask, not just token-adjacent and recent.
+      const priorTurns = selectPriorEvidence(readResearchJournal(conversation.id), fullText, {
+        freshness: opts.searchGateMeta?.freshness ?? "any",
+      });
       if (priorTurns.length > 0) {
         const built = buildPriorEvidenceBlock(priorTurns, `S${seed}`);
         for (const [alias, cit] of Object.entries(built.citations)) {
@@ -530,6 +625,10 @@ export async function runWebToolLoop(opts: WebToolLoopOptions): Promise<void> {
         priorBlock = built.block;
       }
     }
+    // F13/P7 + F80: the attachment ids THIS turn references drive both the
+    // media clues and the source-scope gate (⇔ Rust turn_attachment_ids
+    // forwarded on the create RPC).
+    const turnAttIds = collectTurnAttachmentIds(payload.messages);
     const session = makeWebToolSession(
       depth,
       seed + 1,
@@ -540,6 +639,11 @@ export async function runWebToolLoop(opts: WebToolLoopOptions): Promise<void> {
       // replays the SQLite page cache. ⇔ web-tools-rpc create payload.
       retrievalModeForFreshness(opts.searchGateMeta?.freshness ?? "any") === "live_required",
       conversation,
+      // F13/P7: bounded, provenance-labelled clues from the stored indexes of
+      // the attachments THIS turn references - never from an attachment name,
+      // never from content without a timeline.
+      hintsForAttachments(turnAttIds, fullText),
+      turnAttIds,
     );
     // MHR-E: rehydrated prior-turn [S#] aliases seed the registry, so a
     // document this conversation already fetched keeps ONE alias across
@@ -584,17 +688,31 @@ export async function runWebToolLoop(opts: WebToolLoopOptions): Promise<void> {
     // generates it; at round end auditResearchAnswer still checks it against
     // the SERVER's citation map and action ledger, and when the audit
     // disagrees with what streamed, ONE `web:content_revise` frame corrects
-    // the client's displayed content IN PLACE (an empty `contentText` retracts
-    // from the cut entirely). The revise always rides BEFORE the held
+    // the client's displayed content IN PLACE. Since 2026-11-13 an empty
+    // `contentText` NEVER retracts live text — a flagged answer releases,
+    // it is never erased. The revise always rides BEFORE the held
     // terminal frames, so the single-[DONE] grammar and the live reasoning
     // stream stay intact.
+    // Brief 2026-11-13: `ok` is the ENVELOPE verdict (the call ran and the
+    // journal recorded honestly), NOT proof anything was retrieved. A
+    // `web_search` that admitted zero results rides `ok: true,
+    // retrieved: 0`; treating any ok as retrieval let the R3 server check
+    // line go silent on exactly the turns that needed it. ⇔ Rust
+    // `turn_retrieved`.
     const retrieveHappened = () =>
-      Object.keys(merged).length > 0 || session.actionLedger.some((a) => a.ok);
+      Object.keys(merged).length > 0 ||
+      session.actionLedger.some((a) => a.ok && a.retrieved > 0);
     // Client-visible content length in UTF-16 code units — the SAME unit JS
     // `String.length`/`slice` use (the ⇔ Rust law is `s.encode_utf16().count()`).
     // `web:content_revise.offsets` index the turn's displayed content by it.
     let streamedTotal = 0;
-    const releaseRound = (relay: ToolStreamRelay, held: Uint8Array[], roundStartLen: number): number => {
+    // F77: ONE bounded empty-answer repair per turn, across the normal
+    // rounds AND the forced final round (⇔ Rust `empty_repaired`).
+    const emptyRepaired = { done: false };
+    /** The audit half of the release point: correct the live text IN PLACE with
+     *  one `web:content_revise` frame and return the audited text. Never
+     *  touches the round's held terminal frames. */
+    const auditRoundContent = (relay: ToolStreamRelay, roundStartLen: number): string => {
       let audited = relay.content;
       if (audited !== "") {
         audited = auditResearchAnswer(audited, Object.keys(merged), retrieveHappened());
@@ -602,17 +720,24 @@ export async function runWebToolLoop(opts: WebToolLoopOptions): Promise<void> {
       if (audited !== relay.content) {
         ch.stage({ stage: "web:content_revise", contentCutTo: roundStartLen, contentText: audited });
       }
+      return audited;
+    };
+    /** The terminal half: release this round's held `finish_reason`/`[DONE]`
+     *  frames. F16 (2026-11-15) splits this out of the release point so the
+     *  turn's FINAL metadata can ride before its terminal frames — a `web_meta`
+     *  emitted after `[DONE]` only reached the client when the network
+     *  happened to coalesce it into the same read. */
+    const flushHeld = (held: Uint8Array[]): void => {
       for (const f of held) ch.raw(f);
       held.length = 0;
+    };
+    const releaseRound = (relay: ToolStreamRelay, held: Uint8Array[], roundStartLen: number): number => {
+      const audited = auditRoundContent(relay, roundStartLen);
+      flushHeld(held);
       // Offset law: after a released round the client's content is
       // prefix + audited — the revise replaced everything from the cut on.
-      // (After a RETRACTED round the caller cuts to `roundStartLen` instead.)
       return roundStartLen + audited.length;
     };
-
-    // MHR-D: at most ONE harness-feedback round per turn. The diagnosis is
-    // report-only; the MODEL decides the next action. ⇔ web_loop.rs.
-    let feedbackUsed = false;
 
     for (let round = 0; round < maxRounds; round++) {
       if (signal?.aborted) {
@@ -620,50 +745,58 @@ export async function runWebToolLoop(opts: WebToolLoopOptions): Promise<void> {
         return;
       }
       const roundStartLen = streamedTotal;
-      const res = await streamRound(payload, model, signal, ch);
+      let res = await streamRound(payload, model, signal, ch);
       if (res.kind === "closed") return;
-      const relay = res.relay;
+      let relay = res.relay;
+
+      // F77 EMPTY-ANSWER GUARD (brief 2026-11-21, ⇔ web_loop.rs): an
+      // ordinary stop carrying zero visible content is not a completed
+      // answer. ONE bounded repair (identical payload), then an honest
+      // ruke_error — never a blank success. See `emptyAnswerRepair`.
+      if (isEmptyOrdinaryTerminal(relay, streamedTotal)) {
+        const rep = await emptyAnswerRepair(payload, model, signal, ch, relay, streamedTotal, emptyRepaired);
+        if (!rep) {
+          log.warn(
+            { model, round: round + 1 },
+            "empty answer survived the bounded repair; failing the turn honestly",
+          );
+          ch.fail(EMPTY_ANSWER_MESSAGE);
+          return;
+        }
+        relay = rep.relay;
+        res = { kind: "relay", relay: rep.relay, held: rep.held };
+      }
 
       if (relay.finish !== "tool_calls" || relay.calls.size === 0) {
-        // MHR-D (brief 2026-11-05): evidence-driven next action. Before a
-        // final answer releases, the harness diagnoses it against the
-        // SERVER's actual state (minted citations, action ledger). A
-        // diagnosed-bad answer streamed LIVE under the streaming law, so it
-        // is RETRACTED in place (a revise frame cutting back to the round's
-        // start) before its terminal frames are dropped — the client never
-        // keeps text the harness judged wrong. The model receives ONE
-        // factual report of what the server did/didn't do (its own text
-        // stays in model history — the feedback names what it wrote), then
-        // decides: retrieve more, re-attach citations, or state the gap.
-        // The harness never rewrites the model's semantics itself. Needs one
-        // spare iteration (the tool budget itself is untouched); with none
-        // to spare, no feedback is faked and the audit release runs.
+        // The feedback lifecycle is CLOSED (brief 2026-11-13): a flagged
+        // answer is NEVER retracted and the model is NEVER sent a
+        // "[Harness feedback]" report. That lifecycle silently deleted a
+        // live answer and bought a regeneration round on a heuristic flag,
+        // and its report text claimed the answer "was held back" when in
+        // fact those bytes never reached the human — not a truthful account.
+        // The diagnosis now rides the SERVER LOG ONLY (internal telemetry:
+        // never the human's history, titles or exports; never model-
+        // facing). The release stays the INTEGRITY audit — releaseRound
+        // strips only unresolvable [S#] bytes and may prepend the ledger-
+        // computed R3 check line, in place, via one revise frame.
         const diag = diagnoseResearchAnswer(relay.content, Object.keys(merged), retrieveHappened());
-        if (answerFeedbackNeeded(diag) && !feedbackUsed && round + 1 < maxRounds) {
-          feedbackUsed = true;
-          if (relay.content !== "") {
-            ch.stage({ stage: "web:content_revise", contentCutTo: roundStartLen, contentText: "" });
-          }
-          streamedTotal = roundStartLen;
-          res.held.length = 0; // never emitted: the NEXT round owns [DONE]
-          log.info(
+        if (answerIssues(diag)) {
+          log.warn(
             {
               model,
               round: round + 1,
-              unresolved: diag.unresolved.length,
-              unsupported: diag.unsupported.length,
+              unresolved: diag.unresolved,
+              unsupported: diag.unsupported,
               claimsResearch: diag.claimsResearch,
             },
-            "web answer held; harness feedback issued",
+            "web answer diagnosis flagged; released through the integrity audit (server telemetry only — never shown to the human, never sent to the model)",
           );
-          payload.messages.push({
-            role: "assistant",
-            content: relay.content === "" ? null : relay.content,
-          });
-          payload.messages.push({ role: "user", content: buildAnswerFeedback(diag) });
-          continue;
         }
-        releaseRound(relay, res.held, roundStartLen);
+        // F16 release order for the ENDING round: revise (if any) → the turn's
+        // final grounded metadata → exactly one `[DONE]`. The offset never
+        // advances again because the turn ends here, so the audited length is
+        // deliberately not fed back into `streamedTotal`.
+        auditRoundContent(relay, roundStartLen);
         log.info(
           { model, round: round + 1, finish: relay.finish ?? "none", ms: Date.now() - started },
           "web tool loop complete",
@@ -690,6 +823,7 @@ export async function runWebToolLoop(opts: WebToolLoopOptions): Promise<void> {
             researchLedger: { toolRounds: session.roundsUsed, actions: [...session.actionLedger] },
           });
         }
+        flushHeld(res.held);
         ch.close();
         return;
       }
@@ -868,12 +1002,31 @@ export async function runWebToolLoop(opts: WebToolLoopOptions): Promise<void> {
     const roundStartLen = streamedTotal;
     const last = await streamRound(payload, model, signal, ch);
     if (last.kind === "relay") {
+      let relay = last.relay;
+      let held = last.held;
+      // F77 EMPTY-ANSWER GUARD (⇔ web_loop.rs final-round mirror): the
+      // forced final round is the normal finish path for a cap-exhausted
+      // turn — an empty ordinary stop there gets the SAME one bounded
+      // repair, then an honest ruke_error. Never a blank success.
+      if (isEmptyOrdinaryTerminal(relay, streamedTotal)) {
+        const rep = await emptyAnswerRepair(payload, model, signal, ch, relay, streamedTotal, emptyRepaired);
+        if (!rep) {
+          log.warn(
+            { model },
+            "empty answer survived the bounded repair; failing the turn honestly",
+          );
+          ch.fail(EMPTY_ANSWER_MESSAGE);
+          return;
+        }
+        relay = rep.relay;
+        held = rep.held;
+      }
       // The forced final answer gets the SAME release check as every other
       // round — the audit law names "the normal finish path" and this path
       // explicitly. A model that never called tools still cannot ship an
       // uncited volatile claim uncited.
-      releaseRound(last.relay, last.held, roundStartLen);
-      if (last.relay.finish === "tool_calls") {
+      releaseRound(relay, held, roundStartLen);
+      if (relay.finish === "tool_calls") {
         // The relay swallowed this round's [DONE] (the model called tools
         // again, which we never execute). The grammar still carries exactly
         // one [DONE] for the whole stream: restore the terminal frame.

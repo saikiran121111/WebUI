@@ -28,6 +28,7 @@ use ruke_skills::jsstr::js_len;
 use crate::bm25::{bm25_scores, tokenize};
 use crate::format::fmt_stamp;
 use crate::router::QueryMode;
+use crate::vectors::query_dimension_ok;
 use crate::types::{IndexChunk, LoadedIndex};
 
 const RRF_K: f64 = 60.0;
@@ -83,11 +84,24 @@ pub struct Evidence {
     pub text: String,
     pub chunk_idxs: Vec<i64>,
     pub frame_ats: Vec<f64>,
+    /// F152: unit ordinals the winning passages STATE in their own text
+    /// (`[page 12 | …]`, `### page 12`, `### slide 3`). The pairing key for
+    /// labelled document frames, whose `at` is a page/slide ordinal, not
+    /// seconds — a frame is served only for a passage that names its unit,
+    /// so a chart's picture never rides with an unrelated page's text.
+    pub page_cues: Vec<f64>,
     pub truncated: bool,
     /// I20: how many ranked candidates this turn's budget (or the demote
     /// list) left unserved. The turn layer turns that number into an
     /// honest marker instead of letting "more exists, count unknown" stand.
     pub dropped: usize,
+    /// F09b/F14: what ACTUALLY ranked this evidence. "lexical_only" means the
+    /// stored embeddings were unusable (no stamp match, ragged dimensions, no
+    /// vectors at all), so the turn layer can say so honestly instead of
+    /// implying semantic retrieval ran. Read off the index's own assessment,
+    /// never guessed.
+    pub vector_mode: String,
+    pub vector_reason: Option<String>,
 }
 
 /// `RetrieveOpts extends RoutedQuery { range? }` — turn.rs builds this
@@ -99,6 +113,12 @@ pub struct RetrieveOpts {
     pub from_sec: Option<f64>,
     pub to_sec: Option<f64>,
     pub range: Option<(i64, i64)>,
+    /// F07: SEPARATE cue windows for a comparative ask ("compare the intro at
+    /// 0:30 with the recap at 9:00"). When non-empty and the mode is
+    /// time_range, each chunk is matched against every window instead of the
+    /// single [from_sec, to_sec] hull, so the evidence stays anchored to the
+    /// cues rather than everything in between them.
+    pub windows: Vec<(f64, f64)>,
     /// Chunk ids already shown to this conversation (I20 demote).
     pub demote: Vec<i64>,
     /// Char budget override; defaults to ATTACH_RETRIEVE_CHARS (I05 turn
@@ -141,10 +161,17 @@ impl OrderMap {
     }
 }
 
+/// F09b: a partial dot product over the SHORTER of two vectors is not a
+/// similarity, it is a truncated projection of two unrelated bases, and it
+/// silently ranks evidence. A length mismatch contributes NOTHING (mirror of
+/// TS `dot`, which returns -Infinity so the candidate is filtered out of the
+/// cosine channel rather than sorted by a NaN).
 fn dot(a: &[f64], b: &[f64]) -> f64 {
-    let n = a.len().min(b.len());
+    if a.len() != b.len() {
+        return f64::NEG_INFINITY;
+    }
     let mut s = 0.0f64;
-    for i in 0..n {
+    for i in 0..a.len() {
         s += a[i] * b[i];
     }
     s
@@ -194,7 +221,23 @@ fn cmp_diff(d: f64) -> Ordering {
 /// instead of the same top hits. They are only used when nothing else was
 /// picked at all — an honest repeat beats an empty answer. Every unserved
 /// candidate is counted in `dropped` for the turn's honest marker.
-fn pack(index: &LoadedIndex, priority: &OrderMap, budget: f64, demote: &[i64]) -> Evidence {
+///
+/// F153: `lexical_bm` is the query's BM25 array from the hybrid branch
+/// (an empty slice on structural routes ⇔ the TS `lexical` map undefined).
+/// A demoted chunk is protected ONLY on a strict lexical edge — its BM25
+/// beats EVERY fresh candidate's. Equal standing keeps rotating (the I20
+/// pins); a follow-up asking the exact words of an already-shown chunk —
+/// the tail fact of a capped transcript, BM25 > 0 against fresh passages
+/// scoring 0 — is never concealed.
+fn pack(
+    index: &LoadedIndex,
+    priority: &OrderMap,
+    budget: f64,
+    demote: &[i64],
+    lexical_bm: &[f64],
+    vector_mode: &str,
+    vector_reason: Option<String>,
+) -> Evidence {
     let chunks = &index.chunks;
     let len = chunks.len() as i64;
     let mut ordered: Vec<(i64, f64)> = priority
@@ -210,7 +253,29 @@ fn pack(index: &LoadedIndex, priority: &OrderMap, budget: f64, demote: &[i64]) -
     let demote_set: Option<std::collections::HashSet<i64>> = if demote.is_empty() {
         None
     } else {
-        Some(demote.iter().copied().collect())
+        let base: std::collections::HashSet<i64> = demote.iter().copied().collect();
+        // ⇔ TS `lexical?.get(i) ?? 0`: an id outside the array (a stale shown
+        // id) scores 0, never NaN. The gate `lexical && lexical.size` ⇔ any
+        // positive BM25 entry exists.
+        let bm_of = |i: i64| -> f64 {
+            let v = num_at(lexical_bm, i);
+            if v.is_finite() {
+                v
+            } else {
+                0.0
+            }
+        };
+        if !lexical_bm.iter().any(|v| *v > 0.0) {
+            Some(base)
+        } else {
+            let mut fresh_max = 0.0f64;
+            for (i, _) in &ordered {
+                if !base.contains(i) {
+                    fresh_max = fresh_max.max(bm_of(*i));
+                }
+            }
+            Some(base.into_iter().filter(|i| bm_of(*i) <= fresh_max).collect())
+        }
     };
     let (fresh, held): (Vec<(i64, f64)>, Vec<(i64, f64)>) = match &demote_set {
         None => (ordered.clone(), Vec::new()),
@@ -280,13 +345,64 @@ fn pack(index: &LoadedIndex, priority: &OrderMap, budget: f64, demote: &[i64]) -
         .iter()
         .filter_map(|&i| chunks[i as usize].start_sec)
         .collect();
+    // F152: unit ordinals stated inside the winning passages themselves — the
+    // pairing key for labelled document frames (page axis, never seconds).
+    let page_cues = page_cues_of(
+        &picked
+            .iter()
+            .map(|&i| chunks[i as usize].text.as_str())
+            .collect::<Vec<_>>(),
+    );
     Evidence {
         text,
         chunk_idxs: picked,
         frame_ats,
+        page_cues,
         truncated,
         dropped,
+        vector_mode: vector_mode.to_string(),
+        vector_reason,
     }
+}
+
+/// F152: unit ordinals written inside passage text — ⇔ the `pageCues` scan
+/// in lib/server/attachindex/retrieve.ts, regex
+/// `/(?:\[page |### page |### slide )(\d+)/g` applied to each picked chunk's
+/// RAW text in picked order: left-to-right, non-overlapping matches, first
+/// occurrence of each ordinal wins (`Number.isFinite` filters a digit run
+/// too large for f64, exactly like JS). Pure Rust — ruke-attach carries no
+/// regex dependency; the prefixes and digits are ASCII, so byte scanning
+/// cannot split a character.
+pub(crate) fn page_cues_of(texts: &[&str]) -> Vec<f64> {
+    const PREFIXES: [&str; 3] = ["[page ", "### page ", "### slide "];
+    let mut out: Vec<f64> = Vec::new();
+    for text in texts {
+        let b = text.as_bytes();
+        let mut i = 0usize;
+        while i < b.len() {
+            let plen = match PREFIXES.iter().find(|p| b[i..].starts_with(p.as_bytes())) {
+                Some(p) => p.len(),
+                None => {
+                    i += 1;
+                    continue;
+                }
+            };
+            let mut j = i + plen;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j == i + plen {
+                i += 1; // prefix with no digits: no match, move on
+                continue;
+            }
+            let v: f64 = text[i + plen..j].parse().unwrap_or(f64::INFINITY);
+            if v.is_finite() && !out.contains(&v) {
+                out.push(v);
+            }
+            i = j; // non-overlapping: resume after the digit run
+        }
+    }
+    out
 }
 
 pub fn retrieve_evidence(
@@ -299,6 +415,11 @@ pub fn retrieve_evidence(
     // `opts.budget ?? BUDGET` (I05): the turn's remaining budget overrides
     // the env default when the caller passes one.
     let budget = opts.budget.unwrap_or_else(char_budget);
+    // F09b: the index decides whether its own vectors may be scored at all.
+    // An unstamped legacy index is assessed from the shapes actually stored
+    // (TS stores this on `LoadedIndex.vectors`; Rust recomputes the same pure
+    // function here, which is equivalent because nothing else writes it).
+    let assess = crate::vectors::assess_vectors(&index.meta, chunks);
 
     if opts.mode == QueryMode::Sequential {
         if let Some((from, to)) = opts.range {
@@ -310,8 +431,44 @@ pub fn retrieve_evidence(
                 }
                 i += 1;
             }
-            return pack(index, &p, budget, &opts.demote);
+            return pack(
+                index,
+                &p,
+                budget,
+                &opts.demote,
+                &[],
+                &assess.mode,
+                assess.reason.clone(),
+            );
         }
+    }
+
+    // F07: comparative asks carry SEPARATE cue windows (retrieve.ts:169-185).
+    // Insertion order stays chronological, exactly like the single-window
+    // branch below.
+    if opts.mode == QueryMode::TimeRange && !opts.windows.is_empty() {
+        let mut p = OrderMap::default();
+        for c in chunks {
+            let s0 = match c.start_sec {
+                Some(s) => s,
+                None => continue,
+            };
+            for &(f, t) in &opts.windows {
+                if c.end_sec.unwrap_or(s0) >= f && s0 <= t {
+                    p.set(c.i, 1.0);
+                    break;
+                }
+            }
+        }
+        return pack(
+            index,
+            &p,
+            budget,
+            &opts.demote,
+            &[],
+            &assess.mode,
+            assess.reason.clone(),
+        );
     }
 
     if opts.mode == QueryMode::TimeRange {
@@ -327,7 +484,15 @@ pub fn retrieve_evidence(
                     p.set(c.i, 1.0);
                 }
             }
-            return pack(index, &p, budget, &opts.demote);
+            return pack(
+                index,
+                &p,
+                budget,
+                &opts.demote,
+                &[],
+                &assess.mode,
+                assess.reason.clone(),
+            );
         }
     }
 
@@ -347,9 +512,30 @@ pub fn retrieve_evidence(
     // I21: an unavailable embedder leaves queryVec empty, and an all-zero
     // cosine channel would vote arbitrary chunk order into the fusion.
     // With no vector there is NO cosine channel: BM25 ranks on its own.
-    let has_vec = !query_vec.is_empty();
+    // F09b: the same honest rule covers an index whose stored vectors cannot
+    // be compared with THIS query vector (ragged, unstamped, a different
+    // model/dimension, or a non-finite query).
+    let mut stored_dims: Vec<usize> = chunks
+        .iter()
+        .filter(|c| !c.vec.is_empty())
+        .map(|c| c.vec.len())
+        .collect();
+    stored_dims.sort_unstable();
+    stored_dims.dedup();
+    let scored = query_dimension_ok(&assess, query_vec)
+        && stored_dims.iter().any(|d| *d == query_vec.len());
+    let has_vec = assess.mode == crate::vectors::MODE_HYBRID && scored;
+    // Only comparable chunks enter the cosine channel: a NEGATIVE_INFINITY from
+    // a length mismatch must never reach the comparator (NaN/-inf order is
+    // arbitrary, and an arbitrary order voted into RRF fakes a semantic rank).
+    let comparable: Vec<i64> = ids
+        .iter()
+        .enumerate()
+        .filter(|(pos, _)| cos[*pos].is_finite())
+        .map(|(_, id)| *id)
+        .collect();
     let by_cos: Vec<i64> = if has_vec {
-        let mut v = ids.clone();
+        let mut v = comparable;
         v.sort_by(|a, b| cmp_diff(num_at(&cos, *b) - num_at(&cos, *a)));
         v.truncate(cap);
         v
@@ -369,7 +555,19 @@ pub fn retrieve_evidence(
     };
     let fused = rrf_fuse(&lists);
     let mut seeds = fused.entries();
-    seeds.sort_by(|a, b| cmp_diff(b.1 - a.1));
+    // F153: a perfect RRF tie must not be decided by channel insertion order
+    // (⇔ TS `b[1]-a[1] || bm[b[0]]-bm[a[0]] || cos[b[0]]-cos[a[0]]`). In a
+    // homogeneous filler sea the cosine channel's top slot is luck: a chunk
+    // carrying NONE of the query's words (bm 0) tied with the ONE chunk
+    // containing the question's exact words (each a 1/(RRF_K+0) single vote),
+    // and the insertion order put the luck first — TOP_K then dropped the
+    // exact match, making the tail fact unreachable. Ties break toward
+    // literal overlap, then cosine; OOB ⇔ NaN ⇔ JS undefined (falsy) ⇔ Equal.
+    seeds.sort_by(|a, b| {
+        cmp_diff(b.1 - a.1)
+            .then(cmp_diff(num_at(&bm, b.0) - num_at(&bm, a.0)))
+            .then(cmp_diff(num_at(&cos, b.0) - num_at(&cos, a.0)))
+    });
     if opts.mode != QueryMode::Exhaustive {
         seeds.truncate(top_k());
     }
@@ -385,13 +583,36 @@ pub fn retrieve_evidence(
             }
         }
     }
-    pack(index, &priority, budget, &opts.demote)
+    let (vector_mode, vector_reason) = if has_vec {
+        (crate::vectors::MODE_HYBRID.to_string(), None)
+    } else if assess.mode == crate::vectors::MODE_HYBRID {
+        (
+            crate::vectors::MODE_LEXICAL_ONLY.to_string(),
+            Some(if query_vec.is_empty() {
+                "no query embedding available".to_string()
+            } else {
+                "query vector could not be compared with the stored vectors".to_string()
+            }),
+        )
+    } else {
+        (assess.mode.clone(), assess.reason.clone())
+    };
+    pack(
+        index,
+        &priority,
+        budget,
+        &opts.demote,
+        &bm,
+        &vector_mode,
+        vector_reason,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{IndexChunk, IndexMeta};
+    use crate::types::{EmbedStamp, IndexChunk, IndexMeta};
+    use crate::vectors::{MODE_HYBRID, MODE_LEXICAL_ONLY};
 
     fn idx(chunks: Vec<IndexChunk>) -> LoadedIndex {
         LoadedIndex {
@@ -460,6 +681,40 @@ mod tests {
     }
 
     #[test]
+    fn comparative_windows_select_the_cues_not_the_hull_f07() {
+        // Uneven starts, all with an endSec, so nothing is ambiguous: the cue
+        // windows [0,210] and [360,720] must select both cue neighbourhoods and
+        // SKIP the material between them, which the single hull window
+        // [0,720] (fromSec/toSec of the same routed query) would swallow.
+        let starts = [0.0, 100.0, 250.0, 400.0, 500.0, 600.0];
+        let index = idx(
+            starts
+                .iter()
+                .enumerate()
+                .map(|(i, st)| ch(i as i64, Some(*st), Some(*st + 90.0), "clip", vec![]))
+                .collect(),
+        );
+        let w = RetrieveOpts {
+            mode: QueryMode::TimeRange,
+            from_sec: Some(0.0),
+            to_sec: Some(720.0),
+            windows: vec![(0.0, 210.0), (360.0, 720.0)],
+            ..Default::default()
+        };
+        let ev = retrieve_evidence(&index, "compare the intro with the recap", &[], &w);
+        assert_eq!(ev.chunk_idxs, [0, 1, 3, 4, 5]);
+
+        // Positive control: without windows the same routed query takes the
+        // whole hull, chunk 2 included. This is exactly the defect F07 fixes.
+        let hull = RetrieveOpts {
+            windows: Vec::new(),
+            ..w.clone()
+        };
+        let hv = retrieve_evidence(&index, "compare the intro with the recap", &[], &hull);
+        assert_eq!(hv.chunk_idxs, [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
     fn budget_truncation_flag_and_join_cost() {
         // Three 3-char chunks, headers off. budget: 3, then 3+2=5, then 3+2.
         let index = idx(vec![
@@ -473,7 +728,10 @@ mod tests {
             p.set(0, 1.0);
             p.set(1, 1.0);
             p.set(2, 1.0);
-            pack(&index, &p, 10.0, &[])
+            // F09b: the mode is DERIVED from the index, exactly as the
+            // production path does it -- a test must not fabricate it.
+            let a = crate::vectors::assess_vectors(&index.meta, &index.chunks);
+            pack(&index, &p, 10.0, &[], &[], &a.mode, a.reason.clone())
         };
         assert_eq!(ev.chunk_idxs, [0, 1]);
         assert!(ev.truncated);
@@ -548,7 +806,7 @@ mod tests {
         // non-empty queryVec is required to keep the quirk observable.
         // cos = [1, 0] positionally; sort comparator indexes cos BY ID:
         // cos[0]=1, cos[7]=NaN ⇒ NaN comparators read Equal (stable) ⇒ [7, 0].
-        let ev = retrieve_evidence(&index, "beta", &[1.0], &opts(QueryMode::Exhaustive));
+        let ev = retrieve_evidence(&index, "beta", &[1.0, 0.0], &opts(QueryMode::Exhaustive));
         // bm is POSITION-indexed but filtered BY chunk ID: bm[7] is OOB
         // (undefined ⇒ not > 0) and bm[0] is position 0's score (0.0 ⇒
         // not > 0, the hit lives at position 1) ⇒ by_bm is EMPTY.
@@ -561,6 +819,95 @@ mod tests {
         assert_eq!(ev.chunk_idxs, [0]);
         assert_eq!(ev.text, "alpha term");
         assert!(ev.frame_ats.is_empty());
+        // F09b: the query dimension matches the stamped/stored shape, so the
+        // cosine channel is legitimately ON and the mode reports "hybrid".
+        assert_eq!(ev.vector_mode, MODE_HYBRID);
+        assert!(ev.vector_reason.is_none());
+    }
+
+    #[test]
+    fn mismatched_query_dimension_honestly_disables_cosine_f09b() {
+        // Same index, a 1-DIM query. Stored dims are {2}, so any product would
+        // be a partial projection over two unrelated bases: the cosine channel
+        // is OFF, the mode says why, and no evidence is invented from it.
+        // (No BM25 hit survives the id-vs-position filter either, so the
+        // evidence is empty in BOTH languages -- not a silent partial score.)
+        let index = idx(vec![
+            ch(7, None, None, "alpha term", vec![1.0, 0.0]),
+            ch(0, None, None, "beta", vec![0.0, 1.0]),
+        ]);
+        let ev = retrieve_evidence(&index, "beta", &[1.0], &opts(QueryMode::Exhaustive));
+        assert!(ev.text.is_empty());
+        assert!(ev.chunk_idxs.is_empty());
+        assert_eq!(ev.vector_mode, MODE_LEXICAL_ONLY);
+        assert_eq!(
+            ev.vector_reason.as_deref(),
+            Some("query vector could not be compared with the stored vectors")
+        );
+    }
+
+    #[test]
+    fn ragged_index_never_scores_vectors_f09b() {
+        // Mixed stored dims (2, 2, 3) => no single comparable base, so the
+        // lexical channel decides. A 3-dim query must not win through a 2-term
+        // partial product. The tight budget exposes the RANK (chunkIdxs itself
+        // is chronological, not rank order).
+        let index = idx(vec![
+            ch(0, None, None, "zebra apples banana", vec![1.0, 0.0]),
+            ch(1, None, None, "banana zebra cloud", vec![0.0, 1.0]),
+            ch(2, None, None, "apple apple apple", vec![0.0, 0.0, 1.0]),
+        ]);
+        let ev = retrieve_evidence(
+            &index,
+            "apple",
+            &[1.0, 0.0, 0.0],
+            &RetrieveOpts {
+                mode: QueryMode::PointQa,
+                budget: Some(25.0),
+                ..Default::default()
+            },
+        );
+        assert_eq!(ev.chunk_idxs, [2], "cosine must not fake a semantic rank here");
+        assert_eq!(ev.vector_mode, MODE_LEXICAL_ONLY);
+        assert_eq!(
+            ev.vector_reason.as_deref(),
+            Some("ragged vector dimensions (2, 3)")
+        );
+    }
+
+    #[test]
+    fn stamped_consistent_index_ranks_on_cosine_f09b() {
+        // A stamped, shape-consistent index with NO lexical hit: the cosine
+        // channel ranks on its own and the mode reports "hybrid" honestly.
+        let index = LoadedIndex {
+            meta: IndexMeta {
+                embed: Some(EmbedStamp {
+                    model: Some("test-model".to_string()),
+                    revision: Some("rev".to_string()),
+                    dim: Some(2),
+                    normalized: Some(true),
+                    fingerprint: Some("fp".to_string()),
+                }),
+                ..Default::default()
+            },
+            chunks: vec![
+                ch(0, None, None, "alpha beta gamma delta", vec![0.0, 1.0]),
+                ch(1, None, None, "zeta eta theta iota k", vec![1.0, 0.0]),
+            ],
+        };
+        let ev = retrieve_evidence(
+            &index,
+            "qqq",
+            &[1.0, 0.0],
+            &RetrieveOpts {
+                mode: QueryMode::Exhaustive,
+                budget: Some(30.0),
+                ..Default::default()
+            },
+        );
+        assert_eq!(ev.chunk_idxs, [1], "cosine-only ranking");
+        assert_eq!(ev.vector_mode, MODE_HYBRID);
+        assert!(ev.vector_reason.is_none());
     }
 
     #[test]
@@ -569,6 +916,9 @@ mod tests {
         assert!(ev.text.is_empty());
         assert!(ev.chunk_idxs.is_empty());
         assert!(!ev.truncated);
+        // F09b: "nothing stored" is a reportable quality mode, not a pass.
+        assert_eq!(ev.vector_mode, MODE_LEXICAL_ONLY);
+        assert_eq!(ev.vector_reason.as_deref(), Some("no vectors stored"));
     }
 
     #[test]
@@ -810,5 +1160,26 @@ mod tests {
             "JS .length budget: {} UTF-16 units",
             js_len(&ev.text)
         );
+    }
+
+    #[test]
+    fn page_cues_scans_every_header_shape_first_mention_order() {
+        // ⇔ the TS regex scan: all three header shapes, first-mention order,
+        // deduped across chunks; a prefix with no digits is not a cue; a
+        // digit run too large for a finite number is filtered (JS Number →
+        // Infinity for 400 digits, exactly what parse/unwrap_or produces).
+        assert_eq!(
+            page_cues_of(&[
+                "### slide 1\nInspection image: the AMBER CLOSE threshold marker.",
+                "[page 12 | read by: native]\nMaintenance threshold\n[page 12 reprinted]\n### page 13",
+                "prose that names no unit at all, and a decoy '[page ' with no digits",
+            ]),
+            vec![1.0, 12.0, 13.0],
+        );
+        assert_eq!(page_cues_of(&["A page. [page 3x] ### slide 4 tail"]), vec![3.0, 4.0]);
+        assert!(page_cues_of(&["[page ] decoy", "### pagex 7"]).is_empty());
+        assert!(page_cues_of(&[&format!("### page {}", "9".repeat(400))]).is_empty());
+        // Non-overlapping resume: the tail of a digit run cannot seed a match.
+        assert_eq!(page_cues_of(&["### page 1234"]), vec![1234.0]);
     }
 }

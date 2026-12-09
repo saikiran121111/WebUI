@@ -146,7 +146,8 @@ async function setCompactSettings(request: APIRequestContext, t: { auto: 0 | 1; 
  * Context tab.
  */
 async function openContextTab(page: Page) {
-  await page.locator('header [aria-label="Settings"]').click();
+  // Topbar gear removed 2026-12-09; open from the sidebar account gear.
+  await page.getByTestId("sidebar").getByRole("button", { name: "Settings", exact: true }).click();
   await page.locator(SETTINGS_TAB).click();
   await expect(page.locator(CONTEXT_TAB)).toBeVisible();
 }

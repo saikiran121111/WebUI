@@ -1,7 +1,11 @@
 /**
- * P4 planner-law parity suite (§11.25 suites B+F; ⇔ planner_law.rs
- * `mod tests`). Shared prompts/expectations with the Rust mirror — change
- * one side, change both in the same commit.
+ * P4 planner-law suite (§11.25 suites B+F). The Rust mirror
+ * (planner_law.rs mod tests) was removed with the crate in the
+ * 2026-11-03 TS rollback — this law layer is TS-only; the pinned prompts
+ * document the domain-policy law itself, not a cross-runtime replay.
+ * §4b (2026-11-13 brief): a domain instruction binds to its own CLAUSE,
+ * its own TARGET, its own POLARITY, and its own PROVENANCE — never to an
+ * entire segment, and never through a quote or a code span.
  */
 import { describe, expect, it } from "vitest";
 import {
@@ -80,7 +84,7 @@ function scopeWith(host: string, intent: TaskScope["intent"] = "operate"): TaskS
   };
 }
 
-describe("planner law (⇔ planner_law.rs)", () => {
+describe("planner law (TS-owned law since the 2026-11-03 rollback; Rust mirror removed)", () => {
   it("derive_only_scope_allowed_and_blocked_names", () => {
     // Fixture law (search-policy correction 2026-11-02): reddit and quora
     // land in blockedDomains ONLY because the USER explicitly wrote
@@ -103,6 +107,78 @@ describe("planner law (⇔ planner_law.rs)", () => {
     // prior, they are never auto-blocked).
     const law = emptyLaw("avoid reddits at all costs", dec("standard", "none"));
     expect(law.blockedDomains).toEqual(["reddit.com"]);
+  });
+
+  /* ── §4b clause-bound domain policy (2026-11-13 brief) ─────────────── */
+
+  it("s4b_do_not_clause_blocks_only_its_own_target", () => {
+    // Brief reproduction: "Do not use alpha.com; use beta.com." used to be
+    // ONE segment whose block cue blocked BOTH domains.
+    const law = emptyLaw("Do not use alpha.com; use beta.com.", dec("standard", "none"));
+    expect(law.blockedDomains).toEqual(["alpha.com"]);
+    // The second clause carries NO cue: a bare "use beta.com" is neither
+    // blocked NOR a fabricated allow-list entry — it creates no policy.
+    expect(law.allowedDomains).toEqual([]);
+  });
+
+  it("s4b_never_clause_blocks_only_its_own_target", () => {
+    // Brief reproduction: "Only use alpha.com, never beta.com." used to
+    // ALLOW both — the segment-level only-scope test draped the segment
+    // and the block cue was ignored entirely.
+    const law = emptyLaw("Only use alpha.com, never beta.com.", dec("standard", "none"));
+    expect(law.allowedDomains).toEqual(["alpha.com"]);
+    expect(law.blockedDomains).toEqual(["beta.com"]);
+  });
+
+  it("s4b_quoted_restriction_never_becomes_user_policy", () => {
+    // Brief reproduction: "Explaining a quoted restriction can activate
+    // that restriction." The quoted span is masked before scanning; the
+    // surrounding words carry no cue-bound token.
+    const law = emptyLaw(
+      'My old boss always said "never use reddit.com" — that mindset aged badly.',
+      dec("standard", "none"),
+    );
+    expect(law.blockedDomains).toEqual([]);
+    expect(law.allowedDomains).toEqual([]);
+  });
+
+  it("s4b_code_spans_and_fences_create_no_policy", () => {
+    // Provenance law: code is not user policy. The inline span and the
+    // fence both mask to blanks, offsets included.
+    const law = emptyLaw(
+      "the snippet `skip medium.com` compiles and the fence below runs:\n```\ndon't use twitter.com\n```\nlooks fine",
+      dec("standard", "none"),
+    );
+    expect(law.blockedDomains).toEqual([]);
+  });
+
+  it("s4b_block_cue_governs_a_later_allow_cue_in_its_clause", () => {
+    // "Never trust X" is a block, not an allow — polarity composition,
+    // not just nearest-cue.
+    const law = emptyLaw("Never trust quora.com for medical advice.", dec("standard", "none"));
+    expect(law.blockedDomains).toEqual(["quora.com"]);
+    expect(law.allowedDomains).toEqual([]);
+  });
+
+  it("s4b_positive_controls_cue_binding_survives", () => {
+    const std = dec("standard", "none");
+    // One block cue binds every target of its own conjoined clause.
+    expect(emptyLaw("do not use reddit.com or quora.com", std).blockedDomains)
+      .toEqual(["reddit.com", "quora.com"]);
+    // An allow cue still allows its own clause's targets.
+    expect(emptyLaw("only use github.com for this library", std).allowedDomains)
+      .toEqual(["github.com"]);
+    // A trust cue is an explicit restriction by the user's own words.
+    expect(emptyLaw("trust github.com, nowhere else matters", std).allowedDomains)
+      .toEqual(["github.com"]);
+    // A cueless mention creates NO policy at all (never a default block).
+    const mention = emptyLaw("what do people on reddit.com say about this?", std);
+    expect(mention.blockedDomains).toEqual([]);
+    expect(mention.allowedDomains).toEqual([]);
+    // A block in one sentence never bleeds into the next sentence.
+    const twoSent = emptyLaw("Don't use twitter.com. Check facebook.com instead.", std);
+    expect(twoSent.blockedDomains).toEqual(["twitter.com"]);
+    expect(twoSent.allowedDomains).toEqual([]); // "Check" is not an allow cue
   });
 
   it("derive_prompt_site_operator_is_allowed", () => {
@@ -335,6 +411,9 @@ describe("planner law (⇔ planner_law.rs)", () => {
       missingEntities: [],
       needsGapSearch: false,
       gapQuery: null,
+      // §5d axes: hand-made fake, never ran the answer-support law.
+      answerSupport: "unknown",
+      enumerativeAsk: false,
     };
     const report = evaluateSufficiency(packets, passages, coverage, std, law);
     expect(report.sourceDomains).toEqual(["a.com", "b.com"]); // z.com excluded
@@ -363,6 +442,8 @@ describe("planner law (⇔ planner_law.rs)", () => {
     missingEntities: [],
     needsGapSearch,
     gapQuery: null,
+    answerSupport: "unknown",
+    enumerativeAsk: false,
   });
 
   it("sufficiency_named_primary_answers_its_own_catalog_without_more_domains", () => {
@@ -524,6 +605,150 @@ describe("planner law (⇔ planner_law.rs)", () => {
     expect(demand.missing_claims).toContain("additional independent sources");
   });
 
+  /* ── §5 (2026-11-13 brief): "Invalid/future dates must not
+     automatically satisfy freshness" + "Compare the same entity/
+     variant/metric/unit/place/time before declaring a contradiction.
+     Alpha's price and Beta's price are not contradictory merely
+     because they differ." Novel entities (Vantage-X, Corvus-Y, Nimbus,
+     Helios), places (Bortnia, Crelandia) and years below — test data
+     ONLY, never mirrored in production heuristics. Every changed
+     heuristic keeps a positive control beside it. ── */
+
+  it("future_dated_evidence_never_evidences_a_freshness_band", () => {
+    // deep: demandWaveQueries > 0 only arms the gap demand at this depth.
+    const dd = dec("deep", "week");
+    const law = emptyLaw("vantage-x price", dd);
+    const dated = (sourceId: string, domain: string, publishedAt: string): EvidencePassage => ({
+      ...ep(sourceId, domain, "Vantage-X tablet price is 49 dollars"),
+      publishedAt,
+    });
+    const packets = [pk("s1", "a.com", "direct"), pk("s2", "b.com", "direct")];
+
+    // THE DEFECT: the lookback was one-sided (now - t <= band), so any
+    // future stamp — now - t is negative — trivially satisfied every
+    // freshness band.
+    const future = evaluateSufficiency(
+      packets,
+      [dated("s1", "a.com", "2099-01-01T00:00:00Z"), dated("s2", "b.com", "2099-01-02T00:00:00Z")],
+      cov(),
+      dd,
+      law,
+    );
+    expect(future.freshnessOk).toBe(false);
+    expect(future.stopEarly).toBe(false);
+    const demand = buildGapDemand("vantage-x price", cov(), future, dd, law, [])!;
+    expect(demand.missing_claims).toContain("fresh dated evidence");
+
+    // Positive control 1: publication metadata carries timezone/clock
+    // slop — a modest future skew must still satisfy the band (the fix
+    // is a bounded tolerance, not a zero).
+    const skewed = evaluateSufficiency(
+      packets,
+      [
+        dated("s1", "a.com", new Date(Date.now() + 2 * 3_600_000).toISOString()),
+        dated("s2", "b.com", new Date(Date.now() + 2 * 3_600_000).toISOString()),
+      ],
+      cov(),
+      dd,
+      law,
+    );
+    expect(skewed.freshnessOk).toBe(true);
+    expect(skewed.stopEarly).toBe(true);
+
+    // Positive control 2 (2026-11-04 law, untouched): an UNPARSEABLE
+    // date passes — absence of a parseable date is not proof of
+    // staleness.
+    const junk = evaluateSufficiency(
+      packets,
+      [dated("s1", "a.com", "not-a-date"), dated("s2", "b.com", "no-such-day 2026")],
+      cov(),
+      dd,
+      law,
+    );
+    expect(junk.freshnessOk).toBe(true);
+  });
+
+  const contra = (t1: string, t2: string) => {
+    const dd = dec("deep", "any");
+    const law = emptyLaw("vantage-x price", dd);
+    const report = evaluateSufficiency(
+      [pk("s1", "a.com", "direct"), pk("s2", "b.com", "direct")],
+      [ep("s1", "a.com", t1), ep("s2", "b.com", t2)],
+      cov(),
+      dd,
+      law,
+    );
+    return { report, dd, law };
+  };
+
+  it("disjoint_named_entities_never_contradict", () => {
+    // The brief's rule, novel entities: two DIFFERENT products priced
+    // differently are not a contradiction — mere difference is not
+    // comparison.
+    const { report, dd, law } = contra(
+      "Vantage-X Pro tablet price $499",
+      "Corvus-Y Ultra laptop price $349",
+    );
+    expect(report.contradictionSuspected).toBe(false);
+    expect(report.contradictionMetrics).toEqual([]);
+    expect(report.stopEarly).toBe(true); // every other gate already passes
+    expect(buildGapDemand("vantage-x price", cov(), report, dd, law, [])).toBeNull();
+  });
+
+  it("same_entity_same_unit_difference_is_still_a_contradiction", () => {
+    // Positive control: the comparability gate must NOT disarm a
+    // genuine conflict (same anchors, same currency, different numbers).
+    const { report, dd, law } = contra(
+      "Vantage-X Pro tablet price $499",
+      "Vantage-X Pro tablet price jumped to $549",
+    );
+    expect(report.contradictionSuspected).toBe(true);
+    expect(report.contradictionMetrics).toEqual(["price"]);
+    expect(report.stopEarly).toBe(false);
+    const demand = buildGapDemand("vantage-x price", cov(), report, dd, law, [])!;
+    expect(demand.missing_claims).toContain("conflicting price across sources");
+  });
+
+  it("variant_words_separate_values_without_being_entities", () => {
+    // "model" names a category, never the compared variant — the
+    // variant words themselves (Pro/Basic) are the anchors.
+    const { report } = contra("the Pro model price is $49", "the Basic model price is $19");
+    expect(report.contradictionSuspected).toBe(false);
+  });
+
+  it("different_currencies_are_not_comparable_values", () => {
+    // Same entity, same metric — but €899 vs $949 are different
+    // metrics' values, so NO contradiction may be declared.
+    const { report } = contra("Nimbus phone price €899", "Nimbus phone price $949");
+    expect(report.contradictionSuspected).toBe(false);
+  });
+
+  it("different_scales_are_not_comparable_but_the_same_scale_is", () => {
+    expect(
+      contra("Helios revenue reached $5 million", "Helios revenue reached $5 billion")
+        .report.contradictionSuspected,
+    ).toBe(false);
+    // Positive control: scale AGREEMENT never disarms the scan.
+    expect(
+      contra("Helios revenue reached $5 million", "Helios revenue reached $7 million")
+        .report.contradictionSuspected,
+    ).toBe(true);
+  });
+
+  it("place_and_time_context_separate_values", () => {
+    const place = contra("In Bortnia the price is 100", "In Crelandia the price is 60");
+    expect(place.report.contradictionSuspected).toBe(false);
+    const time = contra("By 2030 the price is 40", "By 2031 the price is 60");
+    expect(time.report.contradictionSuspected).toBe(false);
+  });
+
+  it("same_value_written_differently_is_not_a_difference", () => {
+    // 10.50 and 10.5 are ONE number — the old scan compared value
+    // STRINGS and fabricated a difference out of formatting.
+    const { report } = contra("The price is 10.50 dollars", "The price is 10.5 dollars");
+    expect(report.contradictionSuspected).toBe(false);
+  });
+
   it("gap_demand_variants_never_repeat_a_used_query", () => {
     const deep = dec("deep", "year");
     const prompt = "rust performance price report analysis final extra";
@@ -534,10 +759,16 @@ describe("planner law (⇔ planner_law.rs)", () => {
       missingEntities: [],
       needsGapSearch: false,
       gapQuery: null,
+      // §5d axes: hand-made fakes state them honestly — these fixtures
+      // never ran the answer-support law, so support is unknown.
+      answerSupport: "unknown",
+      enumerativeAsk: false,
     };
     const suff: SufficiencyReport = {
       enoughSources: false,
       keyClaimsSupported: true,
+      claimSupport: "unknown",
+      listCompleteness: "not_enumerative",
       freshnessOk: true,
       primaryPresent: true,
       independentDomains: true,
@@ -581,10 +812,16 @@ describe("planner law (⇔ planner_law.rs)", () => {
       missingEntities: [],
       needsGapSearch: false,
       gapQuery: null,
+      // §5d axes: hand-made fakes state them honestly — these fixtures
+      // never ran the answer-support law, so support is unknown.
+      answerSupport: "unknown",
+      enumerativeAsk: false,
     };
     const suff: SufficiencyReport = {
       enoughSources: false,
       keyClaimsSupported: true,
+      claimSupport: "unknown",
+      listCompleteness: "not_enumerative",
       freshnessOk: true,
       primaryPresent: true,
       independentDomains: true,
@@ -605,6 +842,8 @@ describe("planner law (⇔ planner_law.rs)", () => {
     const good: SufficiencyReport = {
       enoughSources: true,
       keyClaimsSupported: true,
+      claimSupport: "unknown",
+      listCompleteness: "not_enumerative",
       freshnessOk: true,
       primaryPresent: true,
       independentDomains: true,
@@ -634,11 +873,15 @@ describe("planner law (⇔ planner_law.rs)", () => {
     );
     // "paper" maps through sourceClass to the pdf class — the SAME classMap
     // runs on both sides, so Rust yields ["pdf"] too.
-    // mandatoryHosts sits right after preferredDomains — the Rust struct
-    // declares mandatory_hosts in the same position (serde order ⇔
-    // declaration order). Empty here: no operational scope was supplied.
+    // KEY-ORDER contract (documented fixture change 2026-11-13, §4c): the
+    // ⇔ Rust serde claim is historical — planner_law.rs was removed with
+    // the crate in the 2026-11-03 TS rollback, so this golden now pins
+    // the TS law's own serialized vocabulary/order. §4c added
+    // namedScopeHosts (the named-authority fact kept APART from the
+    // OPERATE-only wall), declared right after mandatoryHosts. Both are
+    // empty here: no scope was supplied to this 2-arg derivation.
     expect(JSON.stringify(law)).toBe(
-      '{"allowedDomains":["arxiv.org"],"blockedDomains":["reddit.com","quora.com"],"preferredDomains":[],"mandatoryHosts":[],"location":null,"expectedSourceTypes":["pdf"],"budget":{"maxQueryWaves":4,"maxPageFetches":10,"maxGapPageFetches":3,"demandWaveQueries":0,"maxPassages":15}}',
+      '{"allowedDomains":["arxiv.org"],"blockedDomains":["reddit.com","quora.com"],"preferredDomains":[],"mandatoryHosts":[],"namedScopeHosts":[],"location":null,"expectedSourceTypes":["pdf"],"budget":{"maxQueryWaves":4,"maxPageFetches":10,"maxGapPageFetches":3,"demandWaveQueries":0,"maxPassages":15}}',
     );
   });
 });

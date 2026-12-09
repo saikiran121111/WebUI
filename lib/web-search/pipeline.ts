@@ -26,6 +26,7 @@
  * to the WebUI in real time.
  */
 import { runSearchGate } from "./search-gate";
+import { splitCoreWords } from "./normalization";
 import type { SearchGateContext } from "./types";
 import { retrievalModeForFreshness } from "./types";
 import {
@@ -43,7 +44,7 @@ import {
   applyScopeToLaw,
   applyScopeToPackets,
   buildGapDemand,
-  corroborateDestinations,
+  destinationAffinities,
   derivePlannerLaw,
   evaluateSufficiency,
   normalizeDomain,
@@ -52,7 +53,6 @@ import {
   type SufficiencyReport,
 } from "./planner-law";
 import {
-  applyVerifiedDestinations,
   deriveTaskScope,
   isEnforceableScope,
   resolveTaskScope,
@@ -83,7 +83,7 @@ import {
   mapsCompanionQuery,
   type MapsEvidence,
 } from "./google-maps";
-import { planQueries, evaluateCoverage, runGapMetasearch } from "./query-planner";
+import { planQueries, evaluateCoverage, runGapMetasearch, linkedinSearchHosts } from "./query-planner";
 import {
   getCachedQuery,
   putCachedQuery,
@@ -158,20 +158,24 @@ export const PIPELINE_CEILING_MS = 240_000;
  * hyderabad I wan to eat biryani" → "biryani restaurant manikonda hyderabad"
  *
  * This is a generic word-frequency filter, not a hardcoded topic rule.
+ * (Exported 2026-11-13 §5e as an internal test seam for the normalization
+ * pins; no app-layer importers.)
  */
-function stripFillers(prompt: string): string {
+export function stripFillers(prompt: string): string {
   const filler = new Set([
     "tell", "me", "what", "is", "the", "a", "an", "i", "want", "to",
     "so", "you", "can", "could", "please", "how", "about", "in", "on",
     "at", "by", "for", "from", "with", "that", "this", "these", "those",
     "there", "here", "want", "would", "like", "need", "look", "find",
-    "show", "give", "get", "best", "top", "good",
+    "show", "give", "get", "best", "top", "good", "it", "we",
   ]);
-  return prompt
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
-    .split(/\s+/)
-    .filter((w) => w.length > 2 && !filler.has(w))
+  // §5e: shared Unicode-aware splitter (normalization.ts). The old ASCII
+  // class turned every non-Latin prompt into an EMPTY recovery query, and
+  // the length>2 filter went with it — function-word noise ("it", "we")
+  // is in the list above now, explicitly, instead of dying by character
+  // count that silently mangles every other script.
+  return splitCoreWords(prompt)
+    .filter((w) => !filler.has(w))
     .slice(0, 10)
     .join(" ");
 }
@@ -820,12 +824,16 @@ export async function runWebResearch(
     const liPlans = plans.filter(
       (p) => /linkedin/i.test(p.query) && /site:/i.test(p.query),
     );
-    // Prefer the REGIONAL operator variant — measured: site:linkedin.com/in/
-    // returns 0 hits while site:in.linkedin.com surfaces the /in/ permalink.
+    // §5h: prefer the form the PLANNER's resolved region actually led with
+    // (regional in.linkedin.com only when the resolved region is India —
+    // measured: for en-IN, site:linkedin.com/in/ returns 0 hits while
+    // site:in.linkedin.com surfaces the /in/ permalink; on any other
+    // region the generic permalink leads and no India host is forced).
+    const [liPrimaryHost] = linkedinSearchHosts(ctx.userPrompt);
     const liQuery =
-      liPlans.find((p) => /site:in\.linkedin\.com/i.test(p.query))?.query ??
+      liPlans.find((p) => p.query.toLowerCase().includes(`site:${liPrimaryHost.toLowerCase()}`))?.query ??
       liPlans[0]?.query ??
-      `"${stripFillers(ctx.userPrompt).slice(0, 80)}" site:in.linkedin.com`;
+      `"${stripFillers(ctx.userPrompt).slice(0, 80)}" site:${liPrimaryHost}`;
     log.info({ query: liQuery }, "linkedin person lookup — targeted re-hop");
     const liPlan: SearchPlan[] = [
       {
@@ -963,45 +971,37 @@ export async function runWebResearch(
       );
     }
 
-    // Corroborated destination verification (audit items 3/5, live
-    // symptom 2026-11-04; §7 tightening 2026-11-04): equality-only URL
-    // resolution can never see a brand≠domain identity (Zepto/
-    // zeptonow.com). corroborateDestinations demands CREDIBLE identity
-    // evidence — exact brand label, or a padded family corroborated by
-    // 2+ distinct hosts; a lone title-padded lookalike stays honest-
-    // unresolved (resemblance is not identity). When credible, the
-    // verified destination joins preferredDomains (site: companion wave
-    // + fusion boost + designated authority tier) AND, for an
-    // ENFORCEABLE intent, resolves the target into the mandatory
-    // boundary (applyVerifiedDestinations + in-place applyScopeToLaw):
-    // the applyDomainControl wall below and the gap/demand waves then
-    // hold a site-specific answer INSIDE the verified site. Research
-    // intent is never scope-enforced — ordering-only, as always.
-    const verified = corroborateDestinations(
+    // §4c destination affinity (supersedes the 2026-11-04 §7
+    // verification/propagation law): TITLE evidence never verifies
+    // official identity and never resolves a target into a mandatory
+    // boundary — exact-label equality and a title prefix are similarity,
+    // not identity, and sibling TLDs self-claiming together are one
+    // voice, not two witnesses. Equality resolution above stays (a real
+    // SERP URL whose registrable label equals the phrase is a factual
+    // match, provenance-tagged). When ONE label family self-claims, its
+    // most-cited host joins preferredDomains (site: companion wave +
+    // fusion boost + authority tier): entities whose official hostname
+    // differs from their name (Zepto → zeptonow.com) are SUPPORTED with
+    // ordering, never guessed into enforcement, and the target stays
+    // honestly unresolved. Two+ families (ambiguity) earn nothing.
+    // Outside corroboration is never banned; the operate wall still
+    // comes only from real resolution plus the human's own §4b cue law.
+    const affinities = destinationAffinities(
       activeScope,
       searchResults.map((r) => ({ url: r.url, title: r.title })),
     );
-    if (verified.length > 0) {
-      const promoted = applyVerifiedDestinations(activeScope, verified);
-      if (promoted !== activeScope) {
-        activeScope = promoted;
-        applyScopeToLaw(plannerLaw, activeScope);
-        log.info(
-          { destinations: verified.map((v) => ({ phrase: v.phrase, host: v.host })) },
-          "verified destination folded into the mandatory task-scope boundary",
-        );
-      }
-      for (const v of verified) {
-        const d = normalizeDomain(v.host);
-        if (d && !plannerLaw.preferredDomains.includes(d)) plannerLaw.preferredDomains.push(d);
-      }
+    for (const v of affinities) {
+      const d = normalizeDomain(v.host);
+      if (d && !plannerLaw.preferredDomains.includes(d)) plannerLaw.preferredDomains.push(d);
+    }
+    if (affinities.length > 0) {
       onProgress?.({
         stage: "scope",
-        detail: "Target site verified from title evidence",
+        detail: "Destination ordering boost from title evidence",
       });
       log.info(
-        { destinations: verified.map((v) => ({ phrase: v.phrase, host: v.host })) },
-        "destination verified from corroborated SERP identity evidence",
+        { destinations: affinities.map((v) => ({ phrase: v.phrase, host: v.host })) },
+        "destination affinity from self-claiming title evidence (ordering only; target left unresolved)",
       );
     }
   }
@@ -1253,10 +1253,15 @@ export async function runWebResearch(
   // 2026-11-04: a resolved scope host was landing in the "general"
   // authority tier INSIDE its own mandatory evidence pool and losing to
   // news coverage there). Designation is order-only in the reranker.
+  // §4c (2026-11-13): namedScopeHosts keeps a site_info/compare_sites
+  // scope's resolved authority in this ORDERING tier even though the
+  // evidence wall moved to OPERATE-only — designation is ranking, and
+  // naming is exactly what §4c preserved for non-operate scopes.
   const designatedDomains = [
     ...plannerLaw.allowedDomains,
     ...plannerLaw.preferredDomains,
     ...plannerLaw.mandatoryHosts,
+    ...plannerLaw.namedScopeHosts,
   ];
   let topPassages = rerank(packets, ctx.userPrompt, qTexts, 15, {
     ...(singleUrlQuery ? { singleDomainUnlimited: true } : {}),

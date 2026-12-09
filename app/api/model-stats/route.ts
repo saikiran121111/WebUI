@@ -59,16 +59,39 @@ export async function GET(req: NextRequest) {
     });
   }
 
-  const props = await fetchUpstream("/props");
-  if (!props || typeof props !== "object") return NextResponse.json({ ok: false });
-  const p = props as Record<string, unknown>;
+  // The running model's name comes from the localhost endpoint itself (user
+  // request 2026-12-09 — never hardcoded): prefer the OpenAI model list (a
+  // "loaded" row first), fall back to the server's own /props alias.
+  const [models, props] = await Promise.all([
+    fetchUpstream("/v1/models"),
+    fetchUpstream("/props"),
+  ]);
+  let modelAlias: string | null = null;
+  const data = models && typeof models === "object"
+    ? (models as Record<string, unknown>).data
+    : undefined;
+  if (Array.isArray(data) && data.length > 0) {
+    const rows = data.filter((m): m is Record<string, unknown> => !!m && typeof m === "object");
+    const loaded = rows.find((m) => {
+      const st = m.status;
+      return !!st && typeof st === "object" && (st as Record<string, unknown>).value === "loaded";
+    });
+    const first = loaded ?? rows[0];
+    if (first && typeof first.id === "string" && first.id) modelAlias = first.id;
+  }
+  const p: Record<string, unknown> =
+    props && typeof props === "object" ? (props as Record<string, unknown>) : {};
+  if (!modelAlias && typeof p.model_alias === "string" && p.model_alias) {
+    modelAlias = p.model_alias;
+  }
+  if (!modelAlias && !props) return NextResponse.json({ ok: false });
   const genSettings: Record<string, unknown> =
     p.default_generation_settings && typeof p.default_generation_settings === "object"
       ? (p.default_generation_settings as Record<string, unknown>)
       : {};
   return NextResponse.json({
     ok: true,
-    model_alias: typeof p.model_alias === "string" ? p.model_alias : null,
+    model_alias: modelAlias,
     n_ctx: typeof genSettings.n_ctx === "number" ? genSettings.n_ctx : null,
     total_slots: typeof p.total_slots === "number" ? p.total_slots : null,
   });

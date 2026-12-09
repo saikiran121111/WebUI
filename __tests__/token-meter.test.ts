@@ -106,7 +106,7 @@ describe("formatSpeedTps / formatTokenCount", () => {
 describe("meterText / meterTooltip", () => {
   const snap = (over: Partial<TokenMeterSnapshot>): TokenMeterSnapshot => ({
     maxContext: 131072, contextUsed: 3456, speedTps: 56.449,
-    source: "exact", backendOk: true, ...over,
+    source: "exact", backendOk: true, modelAlias: null, ...over,
   });
 
   it("renders the requested layout", () => {

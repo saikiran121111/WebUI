@@ -100,12 +100,33 @@ pub struct TaskScope {
     pub authorized_hosts: Vec<String>,
 }
 
-/// Enforcement law (brief #1/#3): research is NEVER scope-enforced.
+/// Site-specific scopes: their RESOLVED destinations may drive URL-shaped
+/// resolution promotion, the gate's preferred-domain carry, and the
+/// browser's destination affinity (with its one-shot human authorization).
+/// Research is NEVER scope-enforced (brief #1/#3). Since brief §4c
+/// (2026-11-13) this predicate is NOT the evidence wall any more — the
+/// mandatoryHosts / admission boundary is the narrower
+/// [`is_operational_scope`] below: a site_info or compare_sites turn names
+/// the sites it is ABOUT, and folding those hosts into a hard boundary
+/// would automatically ban outside corroboration.
+/// ⇔ `isEnforceableScope` in `lib/decision/task-scope.ts`.
 pub fn is_enforceable_scope(scope: &TaskScope) -> bool {
     matches!(
         scope.intent,
         TaskIntent::Operate | TaskIntent::SiteInfo | TaskIntent::CompareSites
     )
+}
+
+/// §4c hard-boundary law (2026-11-13 brief): ONLY an OPERATE scope — a
+/// destination the human authorized an ACTION at — may become a
+/// mandatoryHosts / admission wall. Explicit source restrictions from the
+/// user's own words ("only use X", "never Y") are enforced separately by
+/// the §4b cue law on any intent; site_info/compare_sites hosts ride as
+/// ORDERING only (the `origin: "scope"` companion wave, fusion boost,
+/// rerank authority tier). ⇔ `isOperationalScope` in
+/// `lib/decision/task-scope.ts`.
+pub fn is_operational_scope(scope: &TaskScope) -> bool {
+    scope.intent == TaskIntent::Operate
 }
 
 /// Browser routing law — the SCOPE half (brief #2/#3): only an
@@ -794,7 +815,7 @@ const STOP_TOKENS: &[&str] = &[
     "but", "so", "then", "than", "that", "this", "these", "those", "who", "which", "as", "by",
     "up", "down", "out", "into", "over", "under", "again", "now", "here", "there", "today",
     "tonight", "tomorrow", "my", "your", "his", "her", "their", "our", "its", "me", "you", "he",
-    "she", "they", "it", "not", "please", "pls", "vs", "versus",
+    "she", "they", "it", "not", "please", "pls", "too", "also", "vs", "versus",
 ];
 
 // Words stripped from the END of a noun phrase ("Blinkit App" → "Blinkit").
@@ -893,9 +914,28 @@ const INTERROG: &[&str] = &["who", "what", "when", "where", "why", "how", "which
 const COPULAS: &[&str] = &[
     "is", "was", "are", "were", "will", "would", "can", "could", "does", "did", "has", "have",
 ];
+// §4c continuation law (2026-11-13 brief): "now", "and", "but", "then",
+// "here", "there" are NOT continuation evidence — bare connectives and
+// temporal/locative adverbs appear everywhere and once proved
+// continuation of the wrong subject ("now find the price" no longer
+// inherits an unrelated previous destination). KEPT cues are GENUINE
+// ANAPHORA: pronouns/demonstratives whose antecedent only exists in a
+// PREVIOUS scope (merge_task_scope applies this predicate solely when one
+// does — "insufficient proof on its own" holds: with nothing to resolve
+// against, a pronoun proves nothing), and the ADDITIVE adverbs "too"/
+// "also", which refer back to the previous action's proposition ("add
+// bread too" = also add bread to the same cart). The removed connectives
+// stay non-content tokens via CONJ_STOPS / STOP_TOKENS / TRAILING_STRIP
+// ("too"/"also" join STOP_TOKENS as NP terminators), so the Pass-3
+// locative law is otherwise byte-identical; only the continuation law
+// moved. ⇔ `FOLLOW_CUES` in `lib/decision/task-scope.ts`.
 const FOLLOW_CUES: &[&str] = &[
-    "it", "its", "them", "this", "that", "same", "again", "too", "also", "then", "now", "but",
-    "and", "here", "there",
+    "it", "its", "them", "this", "that", "same", "again", "too", "also",
+];
+// Leading connectives stripped before the Tier-2 fragment test — the
+// FRAGMENT'S SHAPE decides, never its leading connective (§4c).
+const CONTINUATION_SCAFFOLD: &[&str] = &[
+    "and", "or", "but", "so", "then", "nor", "too", "also", "now",
 ];
 
 // Content-token law (audit WS01, 2026-11-05): a token belonging to NONE of
@@ -936,6 +976,19 @@ const NON_CONTENT_SETS: &[&[&str]] = &[
 
 fn is_content_token(clean: &str) -> bool {
     !is_interrog(clean) && !NON_CONTENT_SETS.iter().any(|s| in_list(s, clean))
+}
+
+/// F04: tokens that may precede a turn's leading slot without becoming its
+/// predicate. Interrogatives and copulas need no entry here:
+/// `is_content_token` already refuses them, which is what keeps a question
+/// ("what about its fee") from looking like a new imperative action.
+/// ⇔ `NON_HEAD_OPENERS` in `lib/decision/task-scope.ts`.
+fn is_non_head_opener(clean: &str) -> bool {
+    in_list(CONTINUATION_SCAFFOLD, clean)
+        || in_list(ARTICLES, clean)
+        || in_list(PREPS, clean)
+        || in_list(ONLY_LEAD, clean)
+        || in_list(COPULAS, clean)
 }
 
 fn in_list(list: &[&str], w: &str) -> bool {
@@ -1797,13 +1850,21 @@ pub fn resolve_task_scope(
 
 // ─── Turn-to-turn continuity (brief #6: follow-ups must not lose scope) ────
 
-/// Two-tier continuation law (2026-11-03 audit #5: "every short request
+/// Two-tier continuation law, §4c restatement (2026-11-13 brief: "'now',
+/// 'and', ordinary pronouns, or a short question are INSUFFICIENT proof of
+/// continuation"; the 2026-11-03 audit #5 lesson — "every short request
 /// counted as continuation" carried a prior purchase into "Write a short
-/// poem"). Tier 1: an ANAPHORIC cue (it/them/this/same/again/…) marks a
-/// follow-up anywhere in the turn. Tier 2: a bare elliptical FRAGMENT — at
-/// most six tokens and OPENING with an interrogative, preposition, article,
-/// or "only" — continues only when it carries no intent of its own. A full
-/// request with its own verb ("Write a short poem") is never a follow-up.
+/// poem" — stays fully intact). Tier 1: GENUINE ANAPHORA ONLY
+/// (it/its/them/this/that/same/again) anywhere in the turn. Tier 2: a bare
+/// elliptical FRAGMENT — leading connectives stripped (a leading "and"/
+/// "now"/"too" adds nothing), then at most six tokens OPENING with an
+/// interrogative, preposition, article, or "only". Neither tier PROVES
+/// continuation by itself: merge_task_scope applies this predicate ONLY
+/// when a previous non-empty scope exists, so the antecedent is a real
+/// prior subject — a connective, a pronoun, or a short question with
+/// nothing to resolve against never conjures a scope. A full request with
+/// its own verb ("Write a short poem") is never a follow-up.
+/// ⇔ `isFollowUp` in `lib/decision/task-scope.ts`.
 pub fn is_follow_up(prompt: &str) -> bool {
     let toks = tokenize(prompt);
     if toks.is_empty() {
@@ -1812,11 +1873,46 @@ pub fn is_follow_up(prompt: &str) -> bool {
     if toks.iter().any(|t| in_list(FOLLOW_CUES, &t.clean)) {
         return true;
     }
-    if toks.len() > 6 {
+    let mut i = 0;
+    while i < toks.len() && in_list(CONTINUATION_SCAFFOLD, &toks[i].clean) {
+        i += 1;
+    }
+    let rest = &toks[i..];
+    if rest.is_empty() || rest.len() > 6 {
         return false;
     }
-    let head = toks[0].clean.as_str();
+    let head = rest[0].clean.as_str();
     is_interrog(head) || in_list(PREPS, head) || in_list(ARTICLES, head) || in_list(ONLY_LEAD, head)
+}
+
+/// F04 SELF-TASK LAW (2026-11-15). Every word the harness knows as
+/// scaffolding, shopping/UI noun, site verb, research verb or anaphora cue is
+/// closed class here (NON_CONTENT_SETS), so a CONTENT token sitting in a
+/// turn's leading slot is by construction not an action this domain's task
+/// machinery can perform: it is a fresh predicate. Requiring a second content
+/// token after it keeps elliptical noun fragments ("the chargers again",
+/// "pizza too", "on the checkout page") working as continuations, which is
+/// what an ongoing browser session legitimately relies on. A pronoun inside a
+/// turn that names its own action AND its own matter ("Write a poem about it",
+/// "Translate this into French") is language-level reference, not proof that
+/// the human still authorizes the previous ACTION or destination: a pronoun is
+/// not a permission. ⇔ `carriesOwnTask` in `lib/decision/task-scope.ts`.
+pub fn carries_own_task(prompt: &str) -> bool {
+    let toks = tokenize(prompt);
+    if toks.is_empty() {
+        return false;
+    }
+    let mut i = 0;
+    while i < toks.len() && is_non_head_opener(&toks[i].clean) {
+        i += 1;
+    }
+    if i >= toks.len() {
+        return false;
+    }
+    if !is_content_token(&toks[i].clean) {
+        return false;
+    }
+    toks[i + 1..].iter().any(|t| is_content_token(&t.clean))
 }
 
 fn union_lists(a: &[String], b: &[String]) -> Vec<String> {
@@ -1842,9 +1938,11 @@ fn union_lists(a: &[String], b: &[String]) -> Vec<String> {
 ///    the previous turn's ACTION — an inferred operate/site scope must not
 ///    become an immutable permission boundary on a later research turn.
 ///    Continuation of an ongoing site task still survives through rule 3
-///    (a pure follow-up with no intent of its own inherits the scope whole),
-///    which is what browser-session operate continuity ("add bread too")
-///    relies on.
+///    (a pure follow-up with no intent of its own inherits the scope
+///    whole), which is what browser-session operate continuity relies on:
+///    "add bread too" derives NO intent (a targetless turn can never be
+///    operate — the ladder at the intent decision), so it carries the
+///    session via rule 3 on the additive-anaphora cue "too" (§4c law).
 ///    Non-anaphoric intent turns stand alone.
 /// 3. A derivation with neither intent nor destinations inherits the previous
 ///    scope on a genuine follow-up; otherwise the topic changed and the
@@ -1856,10 +1954,11 @@ pub fn merge_task_scope(prev: Option<&TaskScope>, prompt: &str) -> TaskScope {
     }
     let toks = tokenize(prompt);
     let anaphoric = toks.iter().any(|t| in_list(FOLLOW_CUES, &t.clean));
+    let self_task = carries_own_task(prompt);
     if let Some(p) = prev {
         if p.intent != TaskIntent::NoScope {
             if derived.intent != TaskIntent::NoScope {
-                if anaphoric {
+                if anaphoric && !self_task {
                     let mut r = p.clone();
                     r.intent = derived.intent;
                     r.excluded_phrases =
@@ -1870,7 +1969,7 @@ pub fn merge_task_scope(prev: Option<&TaskScope>, prompt: &str) -> TaskScope {
                 }
                 return derived;
             }
-            if is_follow_up(prompt) {
+            if !self_task && is_follow_up(prompt) {
                 return p.clone();
             }
         }
@@ -2206,8 +2305,13 @@ mod tests {
     #[test]
     fn enforce_ladder() {
         assert!(!is_enforceable_scope(&empty_scope()));
+        assert!(!is_operational_scope(&empty_scope()));
         let s = derive_task_scope("order milk on Zepto");
         assert!(is_enforceable_scope(&s));
+        // §4c WALL SPLIT: only OPERATE scopes carry the evidence wall
+        // (mandatory-host drop/read gates). An operate scope is always
+        // also enforceable — the ladder order is one-directional.
+        assert!(is_operational_scope(&s));
         assert!(!s.targets.is_empty());
         // bare name is never a guessed domain — resolution needs real candidates
         assert_eq!(s.targets[0].state, TargetState::Unresolved);
@@ -2219,5 +2323,125 @@ mod tests {
         );
         assert_eq!(r.targets[0].host, "zepto.com");
         assert_eq!(scope_hosts(&r), vec!["zepto.com".to_string()]);
+        // §4c counterexample: site_info PASSES the enforceable gate (its
+        // resolved target drives resolution, gate carry, and ordering) but
+        // is NOT operational — outside corroboration is never banned there.
+        // ⇔ vitest "§4c evidence-wall split" in task-scope.test.ts.
+        let si = derive_task_scope("what's the price of milk on blinkit");
+        assert!(is_enforceable_scope(&si));
+        assert!(!is_operational_scope(&si));
+    }
+
+    #[test]
+    fn f04_self_task_predicate_beats_a_pronoun_cue() {
+        // ⇔ vitest "F04 self-task predicate" in __tests__/decision/task-scope.test.ts.
+        // A turn that predicates a CONTENT token (a word outside every
+        // closed-class vocabulary here) and names its own further matter is a
+        // new task; a cue inside it is language-level reference only.
+        for p in [
+            "Write a poem about it",
+            "Translate this into French",
+            "Summarize it in three bullet points for my landlord",
+            "Draw a picture of this",
+        ] {
+            assert!(carries_own_task(p), "expected own task: {p}");
+        }
+        // Continuation legs: elliptical fragments, and turns built entirely
+        // from this domain's own vocabulary (shopping nouns, UI nouns, site
+        // verbs) - an ongoing browser session depends on these.
+        for p in [
+            "add bread too",
+            "on the checkout page",
+            "the chargers again",
+            "What is its rating?",
+            "and what about the delivery fee",
+            "find its price",
+            "pizza too",
+            "",
+        ] {
+            assert!(!carries_own_task(p), "expected continuation: {p}");
+        }
+    }
+
+    #[test]
+    fn f04_pronoun_in_a_fresh_request_is_not_action_authorization() {
+        // ⇔ vitest "F04 a pronoun inside a fresh request is not action
+        // authorization". A pronoun is not a permission: the milk-order
+        // destination and the operate action must not survive an unrelated ask.
+        let session: Vec<String> = vec!["Order milk on Zepto".to_string()];
+        for follow in ["Write a poem about it", "Translate this into French"] {
+            let mut turns = session.clone();
+            turns.push(follow.to_string());
+            let scope = fold_task_scope(&turns);
+            assert_eq!(scope.intent, TaskIntent::NoScope, "intent leaked: {follow}");
+            assert!(scope.targets.is_empty(), "destination leaked: {follow}");
+            assert!(!is_operational_scope(&scope), "wall leaked: {follow}");
+            assert!(!routes_to_browser_turn(&scope), "browser routing leaked: {follow}");
+        }
+        // Separation law: an ask that borrows this domain's own research verb
+        // keeps the previous SUBJECT as evidence scope, never the ACTION.
+        let mut turns = session.clone();
+        turns.push("Explain it in simple words for a five year old".to_string());
+        let explain = fold_task_scope(&turns);
+        assert_eq!(explain.intent, TaskIntent::Research);
+        assert_eq!(explain.targets.len(), 1);
+        assert_eq!(explain.targets[0].phrase, "Zepto");
+        assert!(!is_operational_scope(&explain));
+        assert!(!routes_to_browser_turn(&explain));
+    }
+
+    #[test]
+    fn f04_positive_controls_still_carry_the_site_task() {
+        // ⇔ vitest "F04 positive controls".
+        let session: Vec<String> = vec!["Order milk on Zepto".to_string()];
+        for follow in ["add bread too", "the chargers again", "on the checkout page"] {
+            let mut turns = session.clone();
+            turns.push(follow.to_string());
+            let scope = fold_task_scope(&turns);
+            assert_eq!(scope.intent, TaskIntent::Operate, "continuity lost: {follow}");
+            assert_eq!(scope.targets.len(), 1, "destination lost: {follow}");
+            assert_eq!(scope.targets[0].phrase, "Zepto");
+        }
+    }
+
+    #[test]
+    fn follow_up_cues_are_anaphora_not_connectives() {
+        // §4c continuation law — counterexamples first: bare connectives and
+        // temporals alone are NOT continuation evidence...
+        assert!(!is_follow_up("now find the price"));
+        assert!(!is_follow_up("and find the price"));
+        assert!(!is_follow_up("Write a short poem"));
+        // ...then the positive controls: the SAME connective before a verbless
+        // interrogative fragment still resolves against the previous scope
+        // (leading scaffold stripped, interrogative head), additive "too"
+        // refers back to the previous proposition, and "its" is anaphora.
+        assert!(is_follow_up("and what about the delivery fee"));
+        assert!(is_follow_up("add bread too"));
+        assert!(is_follow_up("find its price"));
+        // The predicate proves NOTHING without an antecedent: with no
+        // previous scope, a pronoun-headed research ask stands on its own.
+        assert_eq!(
+            merge_task_scope(None, "what is its rating?").intent,
+            TaskIntent::Research
+        );
+        // And the reset law: a fresh "now" ask against an operate session
+        // (fixture leg "bare-now-ask-resets-scope") — inline double of the
+        // corpus leg so the law is pinned in-code too.
+        let prev = TaskScope {
+            intent: TaskIntent::Operate,
+            targets: vec![SiteTarget {
+                phrase: "Zepto".into(),
+                state: TargetState::Unresolved,
+                host: String::new(),
+                url: String::new(),
+                candidates: vec![],
+                provenance: TargetProvenance::NoProvenance,
+            }],
+            excluded_phrases: vec![],
+            authorized_hosts: vec![],
+        };
+        let reset = merge_task_scope(Some(&prev), "now find the price");
+        assert_eq!(reset.intent, TaskIntent::NoScope);
+        assert!(reset.targets.is_empty());
     }
 }

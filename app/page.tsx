@@ -1,18 +1,22 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import dynamic from "next/dynamic";
 import { motion, AnimatePresence } from "framer-motion";
-import { ArrowDown, AlertCircle, RefreshCw, ChevronDown } from "lucide-react";
+import { ArrowDown, AlertCircle, RefreshCw } from "lucide-react";
 import ChatMessage from "../components/ChatMessage";
 import ChatInput, { EffortControl } from "../components/ChatInput";
 import SettingsMenu from "../components/SettingsMenu";
 import TopBar from "../components/TopBar";
 import ProgressChip from "../components/ProgressChip";
-import { USER_NAME } from "../lib/user";
+import { useProfileName } from "../lib/user";
 import Sidebar from "../components/ui/Sidebar";
+import RukeMark from "../components/ui/RukeMark";
+import { cn } from "../lib/utils";
+import { useSidebarResize } from "../hooks/useSidebarResize";
 import ConfirmDialog from "../components/ui/ConfirmDialog";
 import RecentsModal from "../components/ui/RecentsModal";
 import CompactDividerBadge from "../components/ui/CompactDividerBadge";
+import "../styles/home.css";
 
 // Browser Panel (Browser Use, Phase 3): lazy chunk, client-only — the
 // panel decides its own visibility from lib/browser-client/browserStore,
@@ -21,9 +25,15 @@ import CompactDividerBadge from "../components/ui/CompactDividerBadge";
 const BrowserPanel = dynamic(() => import("../components/browser/BrowserPanel"), { ssr: false });
 import type { Attachment, Conversation, ConversationMeta, EffortLevel } from "../lib/types";
 import { useChat } from "../hooks/useChat";
+import { createNavOwner } from "../lib/chat/navOwner";
+import { showRetryBanner } from "../lib/chat/errorSurface";
 import { useTokenMeter } from "../hooks/useTokenMeter";
 import { listConversations, getConversation, saveConversation, deleteConversation as deleteConv, requestTitleGeneration } from "../lib/persistence";
 import { buildDemoConversation } from "../lib/render/demoShowcase";
+import {
+  initialFollowState, reduceFollow, shouldPin, pinTarget, anchorTarget, PIN_TOLERANCE_PX,
+  type FollowAction, type FollowState, type ScrollerGeometry,
+} from "../lib/ui/scrollFollow";
 import { getBrowserState } from "../lib/browser-client/browserStore";
 
 function uid(prefix = ""): string {
@@ -37,6 +47,9 @@ export default function HomePage() {
   const activeIdRef = useRef<string | null>(null);
   activeIdRef.current = activeId;
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  // V7 sidebar geometry (width / collapse / drag) — owned here so the .app
+  // grid shell and the sidebar share one source of truth (sidebar.css).
+  const resize = useSidebarResize();
   const [hasScrolledUp, setHasScrolledUp] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<{ id: string } | null>(null);
   const [confirmDeleteIds, setConfirmDeleteIds] = useState<string[] | null>(null);
@@ -45,7 +58,7 @@ export default function HomePage() {
   const messagesContainerRef = useRef<HTMLDivElement>(null);
 
   const {
-    messages, status, error, isThinking, reasoningContent,
+    messages, status, error,
     send, stop, retry, edit, load, clear, setEffort, effort,
     turnProgress, dismissProgress,
     compact, compactState, activeTokenCount,
@@ -98,22 +111,190 @@ export default function HomePage() {
     void compact("manual");
   }, [compact, compactState.isCompacting, status]);
 
+  // ---- F19: ONE following/free controller ---------------------------------
+  // The decision LAW lives in the pure reducer lib/ui/scrollFollow.ts and is
+  // pinned by __tests__/ui/scroll-follow.test.ts (no browser needed). This
+  // layer only (a) reads real geometry, (b) dispatches actions, (c) projects
+  // `following` into React state for the jump-to-latest pill. React state is
+  // never an INPUT to the decision: the old code kept a mirror ref written
+  // during render, which lost to any unrelated re-render and let a queued rAF
+  // pin yank the reader back to the bottom mid-generation.
+  const messagesContentRef = useRef<HTMLDivElement | null>(null);
+  const followRef = useRef<FollowState>(initialFollowState(true));
+  const pinRafRef = useRef<number | null>(null);
+  // F77 ANCHOR LAW (pure side in lib/ui/scrollFollow.ts): the element a
+  // pointer landed on, with its viewport offset at that moment. The reducer
+  // owns the lifetime (anchorTop); this ref only carries the DOM element the
+  // pure law cannot hold. Cleared whenever the reducer releases the anchor.
+  const anchorRef = useRef<{ el: HTMLElement; top: number } | null>(null);
+
+  const dispatchFollow = useCallback((action: FollowAction) => {
+    const next = reduceFollow(followRef.current, action);
+    followRef.current = next;
+    if (next.anchorTop == null) anchorRef.current = null;
+    setHasScrolledUp(!next.following);          // projection for the pill ONLY
+  }, []);
+
+  const geometryOf = (el: HTMLElement): ScrollerGeometry => ({
+    scrollTop: el.scrollTop,
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+  });
+
+  // One rAF-coalesced pin per frame. The write is TAGGED before it lands, so
+  // the scroll event it produces is consumed as programmatic and can never be
+  // read as reader intent (and can never unpin itself). While the reducer
+  // holds an ANCHOR (a user-initiated pointer action on content), the pin
+  // preserves that element's viewport offset instead of the bottom — an
+  // in-place expansion must not throw the element the human is acting on out
+  // of view. The anchor target is computed from LIVE geometry inside the rAF,
+  // so a detached element or a cleared anchor falls back to the bottom.
+  const pinToBottom = useCallback(() => {
+    if (pinRafRef.current != null) return;
+    pinRafRef.current = requestAnimationFrame(() => {
+      pinRafRef.current = null;
+      const c = messagesContainerRef.current;
+      if (!c || !shouldPin(followRef.current)) return;   // re-read at run time
+      const anchor = anchorRef.current;
+      const anchored = anchor && c.contains(anchor.el);
+      if (!anchored) anchorRef.current = null;
+      const target = anchored
+        ? anchorTarget(geometryOf(c), anchor.top, anchor.el.getBoundingClientRect().top - c.getBoundingClientRect().top)
+        : pinTarget(geometryOf(c));
+      if (Math.abs(c.scrollTop - target) <= PIN_TOLERANCE_PX) return;
+      followRef.current = reduceFollow(followRef.current, { type: "pin_request", target });
+      c.scrollTop = target;
+    });
+  }, []);
+
+  // Explicitly (re)engage following: jump-to-latest, new chat, chat switch.
+  // Synchronous, so the rAF write scheduled right after sees `following`.
+  const followNow = useCallback(() => {
+    dispatchFollow({ type: "reset" });
+    pinToBottom();
+  }, [dispatchFollow, pinToBottom]);
+
+  // Content grew (stream delta): re-pin while following. The following check is
+  // read INSIDE the rAF, so an unpin that happens in between is honoured.
+  // A streamed delta also releases any ANCHOR: the answer the human asked for
+  // owns the view again (the anchor law is for in-place controls only, and it
+  // never overrides the frame-batched streaming bottom-pin).
+  useEffect(() => {
+    dispatchFollow({ type: "stream_delta" });
+    if (shouldPin(followRef.current)) pinToBottom();
+  }, [messages, dispatchFollow, pinToBottom]);
+
+  // Async layout growth (images finishing, lazily mounted viewers, table
+  // reflow) and viewport resizes change geometry WITHOUT a `messages` change.
+  // Geometry is dispatched as intent-free; the reducer turns a SHRINK into an
+  // explanation budget, so the browser's compensating scroll event (an upward
+  // scrollTop change of the same size) is never mistaken for reader intent.
+  useEffect(() => {
+    const wrap = messagesContentRef.current;
+    const c = messagesContainerRef.current;
+    if (typeof ResizeObserver === "undefined" || !c) return;
+    const ro = new ResizeObserver(() => {
+      dispatchFollow({ type: "geometry", geo: geometryOf(c) });
+      if (shouldPin(followRef.current)) pinToBottom();
+    });
+    if (wrap) ro.observe(wrap);              // content height
+    ro.observe(c);                           // viewport height
+    return () => ro.disconnect();
+  }, [dispatchFollow, pinToBottom]);
+
+  // Cleanup law: a pin scheduled in the last frame before unmount must not fire
+  // against a detached container.
+  useEffect(() => () => {
+    if (pinRafRef.current != null) cancelAnimationFrame(pinRafRef.current);
+    pinRafRef.current = null;
+  }, []);
+
+  // Reader intent. Wheel-up and touch-drag unpin SYNCHRONOUSLY so a pin already
+  // scheduled this frame cannot land afterwards. Keyboard paging and scrollbar
+  // drags produce REAL scroll events, which the reducer judges by geometry; a
+  // synthetic key handler would invent intent the browser never expressed.
+  useEffect(() => {
+    const c = messagesContainerRef.current;
+    if (!c) return;
+    const onScroll = () => dispatchFollow({ type: "scroll", geo: geometryOf(c) });
+    // Nested-scroll boundary: scrollers marked data-nested-scroll (the
+    // reasoning box) own their wheel/touch intent - the bubbled event must NOT
+    // unpin the list; the inner controller follows the box itself.
+    const inNested = (t: EventTarget | null): boolean =>
+      t instanceof Element && !!t.closest("[data-nested-scroll]");
+    const onWheel = (e: WheelEvent) => {
+      if (inNested(e.target)) return;
+      // Upward intent only counts when the scroller can actually move up: on
+      // a non-scrollable view (or parked at the top) a wheel-up moves nothing,
+      // so it must not unpin or surface the jump pill (user report 2026-12-09).
+      if (e.deltaY < 0 && c.scrollTop > 0) dispatchFollow({ type: "wheel_up" });
+      else onScroll();
+    };
+    // Touch parity: dragging a finger DOWN the screen moves content UP - the
+    // same upward intent as wheel-up.
+    let lastTouchY: number | null = null;
+    const onTouchStart = (e: TouchEvent) => {
+      lastTouchY = inNested(e.target) ? null : (e.touches[0]?.clientY ?? null);
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (inNested(e.target)) return;
+      const y = e.touches[0]?.clientY ?? null;
+      if (lastTouchY != null && y != null && y > lastTouchY + 4 && c.scrollTop > 0)
+        dispatchFollow({ type: "touch_up" });
+      if (y != null) lastTouchY = y;
+    };
+    const onTouchEnd = () => { lastTouchY = null; };
+    // F77 ANCHOR LAW: a pointer landing on content records the acted element
+    // as the pin anchor (pure lifetime in the reducer). Any element, any
+    // control — the law is the gesture, not the widget. A pointer on the
+    // scroller itself (scrollbar, padding) is a view gesture, not a content
+    // action: no anchor.
+    const onPointerDown = (e: PointerEvent) => {
+      const c2 = messagesContainerRef.current;
+      if (!c2) return;
+      const t = e.target instanceof HTMLElement ? e.target : null;
+      if (!t || t === c2) { dispatchFollow({ type: "release_anchor" }); return; }
+      const top = t.getBoundingClientRect().top - c2.getBoundingClientRect().top;
+      anchorRef.current = { el: t, top };
+      dispatchFollow({ type: "interact", anchorTop: top });
+    };
+    c.addEventListener("pointerdown", onPointerDown, { passive: true });
+    c.addEventListener("scroll", onScroll, { passive: true });
+    c.addEventListener("wheel", onWheel, { passive: true });
+    c.addEventListener("touchstart", onTouchStart, { passive: true });
+    c.addEventListener("touchmove", onTouchMove, { passive: true });
+    c.addEventListener("touchend", onTouchEnd, { passive: true });
+    return () => {
+      c.removeEventListener("pointerdown", onPointerDown);
+      c.removeEventListener("scroll", onScroll);
+      c.removeEventListener("wheel", onWheel);
+      c.removeEventListener("touchstart", onTouchStart);
+      c.removeEventListener("touchmove", onTouchMove);
+      c.removeEventListener("touchend", onTouchEnd);
+    };
+  }, [dispatchFollow]);
   // Demo showcase: `?demo=ui` on load or the `/demo-ui` command injects a
   // deterministic interactive sample via load() — no model server needed.
   // (A `?demo=anatomy` / `/demo-anatomy` trigger existed until the anatomy
   // mode retired on 2026-11-07 by user directive.)
   const loadDemo = useCallback(() => {
     load(buildDemoConversation());
-    setHasScrolledUp(false);
-  }, [load]);
+    followNow();
+  }, [load, followNow]);
   useEffect(() => {
     const demo = new URLSearchParams(window.location.search).get("demo");
     if (demo === "ui") loadDemo();
   }, [loadDemo]);
-  const runSend = useCallback((text: string, attachments: Attachment[] = []) => {
-    if (text.trim() === "/demo-ui") { loadDemo(); return; }
-    send(text, { attachments });
-  }, [send, loadDemo]);
+  const runSend = useCallback((text: string, attachments: Attachment[] = []): Promise<boolean> => {
+    // The boolean is ACCEPTANCE (F153): ChatInput clears the draft and tray
+    // only when the send owner started the turn.
+    if (text.trim() === "/demo-ui") { loadDemo(); return Promise.resolve(true); }
+    // F19: a NEW turn starts following, synchronously, before the first delta
+    // arrives - an unpin the reader made while reading older messages must not
+    // suppress the view of the answer they just asked for.
+    followNow();
+    return send(text, { attachments });
+  }, [send, loadDemo, followNow]);
 
 
   // Ids deleted this session — a stale in-flight list refresh must never
@@ -259,75 +440,20 @@ export default function HomePage() {
     };
   }, [messages, activeId, status, refreshList, saveTick]);
 
-  // Follow the stream by pinning the container to the bottom. A smooth
-  // scrollIntoView per chunk cancels the previous in-flight animation and
-  // lags behind growing content (which used to flip hasScrolledUp and cause
-  // top/bottom jitter). An instant scrollTop pin, coalesced to one rAF per
-  // frame, tracks incremental growth smoothly.
-  const stickToBottomRef = useRef(true);
-  stickToBottomRef.current = !hasScrolledUp;
-  const pinRafRef = useRef<number | null>(null);
-
-  const pinToBottom = useCallback(() => {
-    if (pinRafRef.current != null) return;
-    pinRafRef.current = requestAnimationFrame(() => {
-      pinRafRef.current = null;
-      const c = messagesContainerRef.current;
-      if (c && stickToBottomRef.current) c.scrollTop = c.scrollHeight;
-    });
-  }, []);
-
-  useEffect(() => {
-    if (!hasScrolledUp) {
-      pinToBottom();
-    } else if (pinRafRef.current != null) {
-      cancelAnimationFrame(pinRafRef.current);
-      pinRafRef.current = null;
-    }
-  }, [messages, hasScrolledUp, pinToBottom]);
-
-  // Observe scroll position. Wheel-up unpins immediately so a pending pin
-  // can't yank the user back down mid-generation.
-  useEffect(() => {
-    const c = messagesContainerRef.current;
-    if (!c) return;
-    // Direction-aware with hysteresis: any upward movement unpins, even a few
-    // px from the bottom (the old 120px dead zone re-pinned small upward
-    // scrolls, making free scrolling impossible mid-stream). Re-pin only once
-    // the user is back within 8px of the bottom.
-    let lastScrollTop = c.scrollTop;
-    const onScroll = () => {
-      const wentUp = c.scrollTop < lastScrollTop - 1;
-      lastScrollTop = c.scrollTop;
-      const dist = c.scrollHeight - c.scrollTop - c.clientHeight;
-      if (wentUp && dist > 8) setHasScrolledUp(true);
-      else if (dist <= 8) setHasScrolledUp(false);
-    };
-    const onWheel = (e: WheelEvent) => {
-      if (e.deltaY < 0) {
-        // Synchronous: a rAF pin scheduled earlier this frame must not yank
-        // the user back down before React flushes hasScrolledUp.
-        stickToBottomRef.current = false;
-        setHasScrolledUp(true);
-      } else {
-        onScroll();
-      }
-    };
-    c.addEventListener("scroll", onScroll, { passive: true });
-    c.addEventListener("wheel", onWheel, { passive: true });
-    return () => {
-      c.removeEventListener("scroll", onScroll);
-      c.removeEventListener("wheel", onWheel);
-    };
-  }, []);
+  // F153 (2026-11-24): the navigation-ownership law — the LATEST navigation
+  // owns the screen. Opening a chat awaits IndexedDB; a resolution from a
+  // superseded navigation (a slower chat opened first, a New pressed while it
+  // loaded) is discarded whole: no load, no setActiveId, no badge write.
+  const navOwner = useRef(createNavOwner()).current;
 
   const handleNew = useCallback(() => {
+    navOwner.cancel(); // New owns the screen; a load in flight is superseded.
     // Clear messages too — leaving them in state with a null activeId makes
     // the persist effect re-save them under a brand-new id (a phantom clone).
     clear();
     setActiveId(null);
-    setHasScrolledUp(false);
-  }, [clear]);
+    followNow();
+  }, [clear, followNow, navOwner]);
 
   // Cmd/Ctrl+Shift+N → new chat.
   useEffect(() => {
@@ -339,14 +465,19 @@ export default function HomePage() {
   }, [handleNew]);
 
   const handleSelect = useCallback(async (id: string) => {
+    const gen = navOwner.begin();
     const conv = await getConversation(id);
+    // F153: a superseded navigation is discarded WHOLE — the chat opened
+    // after this one (or the New pressed while this load ran) owns the
+    // screen, and its histories own the next request.
+    if (!navOwner.isCurrent(gen)) return;
     if (conv) {
       // Mark the loaded messages as "in sync" so the persist effect doesn't
       // treat opening the chat as an edit (which would reorder the sidebar).
       syncedMessagesRef.current = JSON.stringify(conv.messages ?? []);
       load(conv);
       setActiveId(id);
-      setHasScrolledUp(false);
+      followNow();
       // Opening an unread chat clears the flag (Claude parity: the dot is a
       // user-set marker, so persist it; no updatedAt bump → no reorder).
       if (conv.meta.unread) {
@@ -362,7 +493,7 @@ export default function HomePage() {
     // On desktop (sm+) it's a permanent column; collapsing it on chat select
     // was jarring, so leave the user's layout choice untouched.
     if (window.matchMedia("(max-width: 639px)").matches) setSidebarOpen(false);
-  }, [load]);
+  }, [load, followNow, navOwner]);
 
   const handleDelete = useCallback(async (id: string) => {
     setConfirmDelete({ id });
@@ -379,9 +510,9 @@ export default function HomePage() {
     if (activeId === id) {
       clear();
       setActiveId(null);
-      setHasScrolledUp(false);
+      followNow();
     }
-  }, [confirmDelete, activeId, clear]);
+  }, [confirmDelete, activeId, clear, followNow]);
 
   const handleDeleteSelected = useCallback((ids: string[]) => {
     if (ids.length > 0) setConfirmDeleteIds(ids);
@@ -399,9 +530,9 @@ export default function HomePage() {
     if (activeId && deleted.includes(activeId)) {
       clear();
       setActiveId(null);
-      setHasScrolledUp(false);
+      followNow();
     }
-  }, [confirmDeleteIds, activeId, clear]);
+  }, [confirmDeleteIds, activeId, clear, followNow]);
 
   const handleTogglePin = useCallback(async (id: string) => {
     const conv = await getConversation(id);
@@ -468,15 +599,10 @@ export default function HomePage() {
   }, [applyMetaBulk]);
 
   return (
-    <div className="flex flex-col h-screen bg-[var(--bg)] text-[var(--foreground)] overflow-hidden">
-      <TopBar
-        sidebarOpen={sidebarOpen}
-        onToggleSidebar={() => setSidebarOpen(v => !v)}
-        settings={<SettingsMenu effort={effort} onEffortChange={setEffort} onCompactNow={runCompact} />}
-        progress={<ProgressChip progress={turnProgress} onDismiss={dismissProgress} />}
-        browserConversation={activeId ?? "default"}
-      />
-      <div className="flex flex-1 min-h-0">
+    <div
+      className={cn("app", resize.collapsed && "sidebar-collapsed", resize.isDragging && "sidebar-resizing")}
+      style={{ "--sidebar-width": `${resize.width}px` } as CSSProperties}
+    >
       <Sidebar
         conversations={conversations}
         activeId={activeId}
@@ -491,12 +617,24 @@ export default function HomePage() {
         isOpen={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
         onViewAll={() => setViewAllOpen(true)}
+        resize={resize}
+      />
+      <div className="workspace">
+      <TopBar
+        onToggleSidebar={() => setSidebarOpen(v => !v)}
+        onExpandSidebar={() => resize.setCollapsed(false)}
+        settings={<SettingsMenu onCompactNow={runCompact} />}
+        progress={<ProgressChip progress={turnProgress} onDismiss={dismissProgress} />}
+        browserConversation={activeId ?? "default"}
       />
 
-      <main className="flex-1 flex flex-col min-w-0 relative">
+      {/* min-h-0 lets the scroller shrink inside the column flex — without it
+          long turns push the composer bar out of the clip and the list stops
+          scrolling internally (user report 2026-12-09). */}
+      <main className="flex-1 flex flex-col min-w-0 min-h-0 relative">
         {/* Scrollable message area */}
         <div ref={messagesContainerRef} data-testid="messages-scroll" className="chat-messages-scroll flex-1 overflow-y-auto">
-          <div className={`max-w-3xl mx-auto px-4 py-8 ${messages.length === 0 ? "min-h-full flex flex-col pb-[14vh]" : "pb-40"}`}>
+          <div ref={messagesContentRef} className={`chat-column px-4 py-8 ${messages.length === 0 ? "min-h-full flex flex-col pb-[14vh]" : "pb-40"}`}>
             {messages.length === 0 ? (
               <EmptyState
                 onSend={(text, atts) => runSend(text, atts)}
@@ -504,6 +642,7 @@ export default function HomePage() {
                 onEffortChange={setEffort}
                 isLoading={status === "streaming"}
                 onStop={stop}
+                modelAlias={tokenMeter.modelAlias}
               />
             ) : (
               <AnimatePresence mode="popLayout">
@@ -513,7 +652,6 @@ export default function HomePage() {
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                    className={i > 0 ? "mt-6" : ""}
                   >
                     <ChatMessage
                       message={m}
@@ -534,17 +672,22 @@ export default function HomePage() {
               </AnimatePresence>
             )}
 
-            {error && (
+            {/* F153 single-visible-status law (lib/chat/errorSurface): the
+                bubble is the single visible status for a turn that ended in
+                error; this banner stays only for the banner-only outcomes
+                (truncation, mid-stream failure, preflight refusal) and as
+                the Retry carrier. */}
+            {showRetryBanner(error, messages) && (
               <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
-                className="mt-3 flex items-start gap-2.5 px-4 py-3 rounded-xl bg-white/[0.03] border border-[rgba(255,255,255,0.12)]">
-                <AlertCircle className="w-4 h-4 text-white/60 flex-shrink-0 mt-0.5" />
+                className="mt-3 flex items-start gap-2.5 px-4 py-3 rounded-xl bg-[color:var(--bg-surface)] border border-[color:var(--theme-border)]">
+                <AlertCircle className="w-4 h-4 text-[color:var(--theme-muted)] flex-shrink-0 mt-0.5" />
                 <div className="flex-1">
-                  <p className="text-[13px] text-white/70">{error}</p>
+                  <p className="text-[13px] text-[color:var(--theme-text-soft)]">{error}</p>
                 </div>
                 <button onClick={retry}
                   className="px-2.5 py-1 text-[11px] font-medium rounded-md
-                    text-white/80 hover:bg-white/[0.07]
-                    border border-[rgba(255,255,255,0.12)] transition-colors duration-[120ms] flex items-center gap-1">
+                    text-[color:var(--theme-text-soft)] hover:bg-[color:var(--theme-hover)]
+                    border border-[color:var(--theme-border)] transition-colors duration-[120ms] flex items-center gap-1">
                   <RefreshCw className="w-3 h-3" /> Retry
                 </button>
               </motion.div>
@@ -552,15 +695,15 @@ export default function HomePage() {
 
             {saveError && (
               <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
-                className="mt-3 flex items-start gap-2.5 px-4 py-3 rounded-xl bg-white/[0.03] border border-[rgba(255,255,255,0.12)]">
-                <AlertCircle className="w-4 h-4 text-white/60 flex-shrink-0 mt-0.5" />
+                className="mt-3 flex items-start gap-2.5 px-4 py-3 rounded-xl bg-[color:var(--bg-surface)] border border-[color:var(--theme-border)]">
+                <AlertCircle className="w-4 h-4 text-[color:var(--theme-muted)] flex-shrink-0 mt-0.5" />
                 <div className="flex-1">
-                  <p className="text-[13px] text-white/70">{saveError}</p>
+                  <p className="text-[13px] text-[color:var(--theme-text-soft)]">{saveError}</p>
                 </div>
                 <button onClick={retrySaveNow}
                   className="px-2.5 py-1 text-[11px] font-medium rounded-md
-                    text-white/80 hover:bg-white/[0.07]
-                    border border-[rgba(255,255,255,0.12)] transition-colors duration-[120ms] flex items-center gap-1">
+                    text-[color:var(--theme-text-soft)] hover:bg-[color:var(--theme-hover)]
+                    border border-[color:var(--theme-border)] transition-colors duration-[120ms] flex items-center gap-1">
                   <RefreshCw className="w-3 h-3" /> Retry save
                 </button>
               </motion.div>
@@ -569,23 +712,27 @@ export default function HomePage() {
           </div>
         </div>
 
-        {/* Jump-to-latest pill */}
-        <AnimatePresence>
-          {hasScrolledUp && messages.length > 0 && (
-            <motion.button
-              initial={{ opacity: 0, y: 14, scale: 0.95 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 14, scale: 0.95 }}
-              transition={{ duration: 0.18 }}
-              onClick={() => { setHasScrolledUp(false); pinToBottom(); }}
-              className="absolute bottom-[130px] left-1/2 -translate-x-1/2 z-30
-                flex items-center gap-1.5 px-3 py-1.5 rounded-full
-                surface-glass text-white/80 text-[11px] font-medium shadow-lg shadow-black/50
-                transition-colors duration-[120ms] hover:bg-white/[0.08]">
-              <ArrowDown className="w-3 h-3" /> Jump to latest
-            </motion.button>
-          )}
-        </AnimatePresence>
+        {/* Jump-to-latest pill — centering lives on a PLAIN wrapper: a
+            motion.button's inline transform overrides Tailwind's
+            -translate-x-1/2 and would drop the pill off the composer's
+            center (user report 2026-12-09). */}
+        <div className="pointer-events-none absolute bottom-[130px] left-1/2 -translate-x-1/2 z-30">
+          <AnimatePresence>
+            {hasScrolledUp && messages.length > 0 && (
+              <motion.button
+                initial={{ opacity: 0, y: 14, scale: 0.95 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 14, scale: 0.95 }}
+                transition={{ duration: 0.18 }}
+                onClick={() => { followNow(); }}
+                className="pointer-events-auto flex items-center gap-1.5 px-3 py-1.5 rounded-full
+                  surface-glass text-[color:var(--theme-text-soft)] text-[11px] font-medium shadow-lg
+                  transition-colors duration-[120ms] hover:bg-[color:var(--theme-hover)]">
+                <ArrowDown className="w-3 h-3" /> Jump to latest
+              </motion.button>
+            )}
+          </AnimatePresence>
+        </div>
 
         {/* Bottom composer bar — only visible when there are messages */}
         <AnimatePresence>
@@ -598,13 +745,11 @@ export default function HomePage() {
               transition={{ duration: 0.3, ease: [0.25, 0.1, 0.25, 1] }}
               className="pointer-events-none flex-shrink-0"
             >
-              <div className="pointer-events-auto max-w-3xl mx-auto px-4 pb-4 pt-1">
+              <div className="pointer-events-auto chat-column px-4 pb-4 pt-1">
                 <ChatInput
                   onSend={(text, atts) => runSend(text, atts)}
                   onStop={stop}
                   isLoading={status === "streaming"}
-                  isThinking={isThinking}
-                  reasoningContent={reasoningContent}
                   effort={effort}
                   onEffortChange={setEffort}
                   isResearchMode={false}
@@ -658,32 +803,37 @@ export default function HomePage() {
 }
 
 /**
- * Landing (no active chat): the RUKE logo over a time-aware serif
- * greeting, the hero composer, and a Project / model / effort / mode
- * meta row. Project, model and Manual are inert placeholders kept for
- * features that will be wired up later.
+ * Landing (no active chat) — V7 true-home (styles/home.css): the stroke
+ * mark over a time-aware greeting, the hero composer, and a Project /
+ * model / effort / mode meta row. Project and Manual are (ph)-marked
+ * future hooks; effort is live; the model pill shows the real alias
+ * ("Local" until read or offline). The V7 quiet suggestion chips were
+ * removed on 2026-12-09 per user request ("will add later") — the prefill
+ * plumbing (lib/chat/composerPrefill + ChatInput's listener) stays.
  */
 function EmptyState({
-  onSend, effort, onEffortChange, isLoading, onStop,
+  onSend, effort, onEffortChange, isLoading, onStop, modelAlias,
 }: {
-  onSend: (text: string, attachments: Attachment[]) => void;
+  onSend: (text: string, attachments: Attachment[]) => boolean | Promise<boolean>;
   effort: EffortLevel;
   onEffortChange: (effort: EffortLevel) => void;
   isLoading: boolean;
   onStop: () => void;
+  modelAlias?: string | null;
 }) {
   const [fadeIn, setFadeIn] = useState(false);
+  const name = useProfileName();
 
   useEffect(() => { requestAnimationFrame(() => setFadeIn(true)); }, []);
 
   const hour = new Date().getHours();
   const greeting = hour < 5 || hour >= 23
-    ? `Up late, ${USER_NAME}?`
+    ? `Up late, ${name}?`
     : hour < 12
-      ? `Good morning, ${USER_NAME}`
+      ? `Good morning, ${name}`
       : hour < 17
-        ? `Good afternoon, ${USER_NAME}`
-        : `Good evening, ${USER_NAME}`;
+        ? `Good afternoon, ${name}`
+        : `Good evening, ${name}`;
 
   return (
     <motion.div
@@ -691,34 +841,35 @@ function EmptyState({
       transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
       className="flex flex-col items-center my-auto select-none"
     >
-      {/* Logo + greeting */}
+      {/* Center mark + greeting (V7 .home-center-mark / .true-home-greeting;
+          the V7 date eyebrow is display:none in the final layer — not
+          rendered). */}
       <motion.div
         initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ delay: 0.08, duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
-        className="flex flex-col items-center gap-4 mb-7"
+        className="flex flex-col items-center"
       >
-        <img src="/images/ruke-logo.svg" width="44" height="44" alt="Ruke logo"
-          className="rounded-lg" draggable={false} />
-        <h1 className="font-serif text-[34px] leading-tight tracking-tight
-          text-[var(--foreground)] text-center">
-          {greeting}
-        </h1>
+        <div className="home-center-mark" aria-hidden="true">
+          <RukeMark />
+        </div>
+        <div className="true-home-greeting">
+          <h1>{greeting}</h1>
+          <p>What would you like to do?</p>
+        </div>
       </motion.div>
 
-      {/* Composer + meta row */}
+      {/* Composer + meta row (V7's 720px true-home column) */}
       <motion.div
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ delay: 0.14, duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
-        className="w-full max-w-[660px]"
+        className="w-full max-w-[720px]"
       >
         <ChatInput
           onSend={onSend}
           onStop={onStop}
           isLoading={isLoading}
-          isThinking={false}
-          reasoningContent=""
           effort={effort}
           onEffortChange={onEffortChange}
           isResearchMode={false}
@@ -727,30 +878,20 @@ function EmptyState({
           variant="hero"
         />
 
-        {/* Meta row: Project picker (placeholder) left; model / effort / mode
-            right. Only the effort control is live — the rest are future hooks. */}
-        <div className="flex items-center justify-between mt-2 px-1">
+        {/* Meta row: Project (ph) left; model / effort / mode right. Effort
+            is fully live; the model pill shows the real alias ("Local" until
+            read or offline). */}
+        {/* Project / Manual pills removed on user request 2026-12-09 (they were
+            (ph)-marked future hooks); the real model + effort pills stay. */}
+        <div className="true-home-meta">
+          <div className="home-meta-spacer" />
           <button
-            className="flex items-center gap-1 h-7 px-1.5 rounded text-[12px] text-white/50
-              hover:text-white/80 transition-colors duration-[120ms]"
-            title="Projects — coming soon"
+            className="home-meta-pill"
+            title="Model selection — coming soon"
           >
-            Project
-            <ChevronDown className="w-3 h-3 text-white/30" />
+            {modelAlias || "Local"}
           </button>
-          <div className="flex items-center gap-3">
-            <button className="text-[12px] font-medium text-white/85
-              hover:text-white transition-colors duration-[120ms]"
-              title="Model selection — coming soon">
-              Local Model
-            </button>
-            <EffortControl effort={effort} onEffortChange={onEffortChange} variant="text" />
-            <button className="text-[12px] font-medium text-white/85
-              hover:text-white transition-colors duration-[120ms]"
-              title="Interaction mode — coming soon">
-              Manual
-            </button>
-          </div>
+          <EffortControl effort={effort} onEffortChange={onEffortChange} variant="text" />
         </div>
       </motion.div>
     </motion.div>

@@ -9,9 +9,11 @@
  * enforces a strict top-level allowlist. Everything here is deterministic
  * text law so the answer never depends on an extra LLM call (§11.22).
  *
- * Domain-control law (search-policy correction 2026-11-02):
+ * Domain-control law (search-policy correction 2026-11-02; §4b clause-
+ * binding amendment 2026-11-13 — cues attach to their own clause, target,
+ * polarity, and provenance, never to an entire segment):
  * `blockedDomains` is a HARD exclusion populated ONLY when the USER
- * explicitly blocks a domain (a block-scope segment they wrote) or a
+ * explicitly blocks a domain (a block cue bound to that domain token) or a
  * request-level domain policy requires it — never auto-populated because
  * a source is merely weaker. Reddit/Quora/Wikipedia/forums are NEVER
  * blocked by default: their weakness is a RANKING problem owned by the
@@ -38,9 +40,15 @@
  * planner regexes, documented in the Rust header.
  */
 import type { EvidencePacket, EvidencePassage, RankedResult, SearchDecision } from "./types";
-import type { CoverageReport, PlannedQuery } from "./query-planner";
+import type { CoverageReport, PlannedQuery, SupportStatus } from "./query-planner";
 import { sourceClass } from "./query-planner";
-import { isEnforceableScope, registrableHost, scopeHosts, type TaskScope } from "../decision/task-scope";
+import {
+  isEnforceableScope,
+  isOperationalScope,
+  registrableHost,
+  scopeHosts,
+  type TaskScope,
+} from "../decision/task-scope";
 import { systemRegionName } from "./local-context";
 
 /* ── budget (§11.21) ─────────────────────────────────────────────────── */
@@ -97,6 +105,19 @@ export interface PlannerLaw {
    * Empty ⇒ behavior is byte-identical to the pre-audit baseline.
    */
   mandatoryHosts: string[];
+  /**
+   * §4c (2026-11-13 brief): the named authority itself, kept APART from
+   * the evidence wall. A scope whose intent is enforceable (site_info /
+   * operate / compare_sites) and whose targets the equality law resolved
+   * DID name its source — the WS19 task-fit sufficiency law ("a task
+   * that named its authority is answered by that primary") must keep
+   * seeing that fact even though §4c retired the automatic corroboration
+   * ban, which moved mandatoryHosts to OPERATE-only. Naming is a
+   * research-subject fact; walling is an operational authorization.
+   * Consumed ONLY by sufficiency's named-primary gates and the gap
+   * demand's primary-source wording — never by packet admission.
+   */
+  namedScopeHosts: string[];
   /** Coarse localization phrase from the user's own words, or null. */
   location: string | null;
   /** "pdf" | "github" | "profiles" | "official_docs" | "reviews" |
@@ -105,28 +126,18 @@ export interface PlannerLaw {
   budget: SearchBudget;
 }
 
-// Sentence segmentation must NOT shred dotted domains: a "." splits only
-// when it ends a sentence (whitespace or end-of-text follows), while "!",
-// "?", and newlines always split. No lookaround (regex-crate parity):
-// `(?:\s|$)` consumes the terminator. ⇔ re_segment_split in planner_law.rs.
-const SEGMENT_SPLIT_RE = /(?:[!?\n]+|\.(?:\s|$))/;
+// §4b domain-policy law now lives in ./domain-constraints (F03 rewrite
+// 2026-11-16). The machinery retired here - flat ALLOW_CUE_RE/BLOCK_CUE_RE
+// lists, a segment-level rule where an earlier block beat a later allow, and
+// a RAW (unmasked) site: scan - is exactly what made "Do not use alpha.com,
+// but only use beta.com" block BOTH domains, made "Trust alpha.com, but also
+// consult beta.com" arm a hard wall instead of a ranking, and made an
+// explanation of the syntax "site:alpha.com" create a real allow-list. The
+// replacement records target / polarity / cue SCOPE / exclusivity / evidence
+// span / instruction authority per constraint and composes them mechanically
+// (see that module header for the law table). DOMAIN_TOKEN_RE stays because
+// hostOf() still needs a domain-shaped fallback parse for malformed URLs.
 const DOMAIN_TOKEN_RE = /(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}/gi;
-const SITE_OP_RE = /\bsite:\s*([a-z0-9][a-z0-9.:-]*(?:\/[^\s]*)?)/gi;
-const ONLY_SCOPE_RE =
-  /\bonly\s+(?:search|searching|use|using|check|checking|consult|look|refer|stick|restrict|trust|results?|from)\b/i;
-const BLOCK_SCOPE_RE =
-  /\b(?:don'?t|do\s+not|never|avoid|skip|exclude|without)\b/i;
-/** Platform names usable as block verbs without a written domain token.
- *  NEVER a default block-list: consulted ONLY inside block-scope segments
- *  the USER wrote (policy correction 2026-11-02 — weak sources are softly
- *  ranked in reranker.ts, never blocked by default). */
-const BLOCK_NAMES_RE =
-  /\b(?:reddit|quora|facebook|instagram|twitter|pinterest|medium|tiktok|youtube|4chan)s?\b/gi;
-const NAME_TO_DOMAIN: Record<string, string> = {
-  reddit: "reddit.com", quora: "quora.com", facebook: "facebook.com",
-  instagram: "instagram.com", twitter: "twitter.com", pinterest: "pinterest.com",
-  medium: "medium.com", tiktok: "tiktok.com", youtube: "youtube.com", "4chan": "4chan.org",
-};
 const OFFICIAL_SOURCE_RE =
   /\bofficial\s+sources?\b|\bonly\s+official\b|\bstick\s+to\s+official\b|\bofficial\s+(?:documentation|docs)\b/i;
 // (BRAND_DOCS_RE / BRAND_DOCS_REV_RE / BRAND_STOPWORDS deleted by the
@@ -148,6 +159,11 @@ const LOCATION_PHRASE_RE =
 // Re-exported here — planner-law's public surface is unchanged.
 import { domainWithin, normalizeDomain } from "./domain-match";
 export { domainWithin, normalizeDomain };
+
+// F03 (2026-11-16): the typed domain-constraint model is a separate module so
+// its semantics and multilingual cue vocabulary are testable without dragging
+// the query-planner/metasearch/net (native impit) chain into a test process.
+import { deriveDomainConstraints, resolveDomainPolicy } from "./domain-constraints";
 
 function hostOf(url: string): string {
   try {
@@ -195,11 +211,18 @@ function systemLocationFallback(prompt: string): string | null {
  * law's preferred list (model suggested sources are honored as
  * preference, never as an allow-list).
  *
- * `scope` (task-scope audit, brief #5): when the server-derived task
- * scope is enforceable, its verified hosts become MANDATORY — a hard
- * operational boundary kept strictly apart from these soft research
- * preferences. Optional parameter: existing 2-arg callers keep their
- * exact behavior (mandatoryHosts = []). Mirrors Rust `derive_law`.
+ * `scope` (task-scope audit, brief #5; §4c hard-boundary split
+ * 2026-11-13): when the server-derived task scope is OPERATIONAL
+ * (isOperationalScope — an ACTION destination the human authorized),
+ * its hosts become MANDATORY — a hard operational boundary kept
+ * strictly apart from these soft research preferences. A site_info or
+ * compare_sites scope contributes NO mandatory hosts (it names the
+ * sites the turn is ABOUT; those hosts ride as ordering via the
+ * `origin: "scope"` companion wave + preferredDomains) — never an
+ * automatic ban on outside corroboration. Optional parameter: existing
+ * 2-arg callers keep their exact behavior (mandatoryHosts = []).
+ * (No Rust mirror: planner_law.rs was removed with the crate in the
+ * 2026-11-03 TS rollback.)
  */
 export function derivePlannerLaw(
   userPrompt: string,
@@ -209,35 +232,26 @@ export function derivePlannerLaw(
   const allowed: string[] = [];
   const blocked: string[] = [];
   const preferred: string[] = [];
-  const mandatory: string[] =
+  // §4c: an enforceable scope with resolved hosts NAMED its authority —
+  // that research-subject fact is recorded separately from the wall.
+  const namedScope: string[] =
     scope && isEnforceableScope(scope)
       ? [...new Set(scopeHosts(scope).map(normalizeDomain).filter(Boolean))]
       : [];
+  // Only an OPERATE scope turns the named hosts into an exclusive
+  // evidence boundary (operate always IS enforceable — enforce_ladder).
+  const mandatory: string[] = scope && isOperationalScope(scope) ? namedScope : [];
 
-  for (const seg of userPrompt.split(SEGMENT_SPLIT_RE)) {
-    const domains = (seg.match(DOMAIN_TOKEN_RE) ?? []).map(normalizeDomain);
-    // Plural-tolerant lookup: "don't use reddits" still blocks reddit.com.
-    const names = (seg.match(BLOCK_NAMES_RE) ?? []).flatMap((n) => {
-      const k = n.toLowerCase();
-      const d = NAME_TO_DOMAIN[k] ?? NAME_TO_DOMAIN[k.replace(/s$/, "")];
-      return d ? [d] : [];
-    });
-    const tokens = [...new Set([...domains, ...names])];
-    if (tokens.length === 0) continue;
-    if (ONLY_SCOPE_RE.test(seg)) {
-      for (const d of tokens) pushUnique(allowed, d);
-    } else if (BLOCK_SCOPE_RE.test(seg)) {
-      for (const d of tokens) pushUnique(blocked, d);
-    }
-  }
-
-  // Explicit site: operators in the USER PROMPT are user-directed scoping
-  // (§11.17). Gate-emitted site: stays targeted-query guidance only.
-  SITE_OP_RE.lastIndex = 0;
-  let sm: RegExpExecArray | null;
-  while ((sm = SITE_OP_RE.exec(userPrompt)) !== null) {
-    pushUnique(allowed, sm[1]);
-  }
+  // §4b domain-policy law (F03 rewrite 2026-11-16): ./domain-constraints owns
+  // target / polarity / cue scope / exclusivity / authority, so this layer
+  // only SEEDS the three lists from the RESOLVED policy. The explicit site:
+  // operator rule (which needed the old raw scan to see one) moved there too,
+  // under the same masking law: an operator the user actually typed still scopes
+  // the plan, an operator that was merely being explained does not.
+  const f03Policy = resolveDomainPolicy(deriveDomainConstraints(userPrompt));
+  for (const d of f03Policy.allowed) pushUnique(allowed, d);
+  for (const d of f03Policy.blocked) pushUnique(blocked, d);
+  for (const d of f03Policy.preferred) pushUnique(preferred, d);
 
   // Preferred ≠ allowed: an "official sources" demand must never
   // fabricate an allow-list (§11.17) — it only steers the expected
@@ -277,6 +291,7 @@ export function derivePlannerLaw(
     blockedDomains: blocked,
     preferredDomains: preferred,
     mandatoryHosts: mandatory,
+    namedScopeHosts: namedScope,
     location: extractLocation(userPrompt) ?? systemLocationFallback(userPrompt),
     expectedSourceTypes: expected,
     budget: budgetForDepth(decision.depth),
@@ -290,18 +305,25 @@ export function derivePlannerLaw(
  * real retrieval evidence, the gap/demand waves that ride this same
  * law object must enforce it. Mutates and returns the law (the
  * pipeline holds it as a const reference; in-place refresh keeps
- * every downstream consumer honest). Mirrors Rust `apply_scope_to_law`.
+ * every downstream consumer honest). §4c (2026-11-13): refresh is
+ * OPERATE-only, exactly like the initial derivation — a
+ * site_info/compare_sites scope NEVER folds hosts into the wall.
+ * (No Rust mirror: planner_law.rs was removed with the crate in the
+ * 2026-11-03 TS rollback.)
  */
 export function applyScopeToLaw(law: PlannerLaw, scope: TaskScope | null | undefined): PlannerLaw {
-  law.mandatoryHosts =
+  const namedScope: string[] =
     scope && isEnforceableScope(scope)
       ? [...new Set(scopeHosts(scope).map(normalizeDomain).filter(Boolean))]
       : [];
+  law.namedScopeHosts = namedScope;
+  law.mandatoryHosts = scope && isOperationalScope(scope) ? namedScope : [];
   return law;
 }
 
-/* ── corroborated destination verification (audit 2026-11-03 items 3/5;
- * live symptom 2026-11-04: "zepto should search zepto") ────────────────
+/* ── destination affinity from title evidence (audit 2026-11-03 items
+ * 3/5; live symptom 2026-11-04: "zepto should search zepto"; §4c
+ * re-anchoring 2026-11-13 brief) ───────────────────────────────────────
  *
  * The TaskScope law resolves destinations by EQUALITY ONLY: the
  * normalized brand must equal the registrable label. That law is NOT
@@ -309,45 +331,42 @@ export function applyScopeToLaw(law: PlannerLaw, scope: TaskScope | null | undef
  * never resolve on string similarity alone, because resemblance is
  * not identity (zeptodiscounts.com is not Zepto).
  *
- * But the live SERP carries identity evidence a bare URL cannot show:
- * a result whose TITLE opens with the brand phrase as its leading words
- * AND whose registrable label belongs to the brand's own word family
- * (the label starts with the brand phrase) is the site speaking for
- * itself. A <title>, though, is SELF-DECLARED — any squatter can title
- * itself "Brand …" — so the self-claim is a floor, never the whole
- * proof (§7 credibility law, 2026-11-04):
+ * The live SERP carries identity evidence a bare URL cannot show, and
+ * §4c draws the honest line EXACTLY: title evidence never PROVES
+ * official identity, so it may only ORDER — never resolve, never join
+ * mandatoryHosts, never restrict outside corroboration. Two
+ * related-looking TLDs are NOT independent witnesses either: a title
+ * is self-declared on every host of a family, so zeptonow.com +
+ * zeptonow.in self-claiming the same brand is ONE voice echoing
+ * itself — the 2026-11-04 "mutual corroboration" credibility gate is
+ * retired as exactly that fallacy (distinct domains are not
+ * automatically independent sources). What a single self-claiming
+ * label family DOES earn (registrable label starts with the brand
+ * phrase AND the title OPENS with the phrase): destination AFFINITY —
+ * the family's most-cited registrable host joins preferredDomains
+ * (site: companion wave, fusion preferred-boost, reranker authority
+ * tier). This deliberately SUPPORTS entities whose official hostname
+ * differs from their name (Zepto at zeptonow.com, support sites whose
+ * host carries the brand plus a qualifier) without pretending the
+ * evidence proves identity:
  *   - title-leading only (timesofindia.com's "Zepto expands…") =
- *     third-party COVERAGE, never a destination;
+ *     third-party COVERAGE, never the destination itself;
  *   - label-prefix only (zeptodiscounts.com with any other title) =
  *     resemblance, never identity;
- *   - a PADDED label standing ALONE (examplemartdiscounts.com titled
- *     "ExampleMart Discounts") = STILL resemblance: a lone
- *     self-declaration corroborates nothing. It verifies only when TWO
- *     distinct registrable hosts of the SAME padded family both
- *     self-claim (zeptonow.com + zeptonow.in) — mutual corroboration
- *     is evidence; a lone lookalike earns the honest unresolved state;
- *   - the EXACT brand label (examplemart.com titled "ExampleMart …")
- *     verifies on its own self-claim: a squatter cannot register the
- *     brand's exact domain, so exact label + leading title is as close
- *     to speaking-for-itself as a SERP can ever show;
  *   - ≥2 distinct label families both self-claiming the brand =
- *     genuine ambiguity — nothing is verified (a squatter loudly
- *     titling itself "Zepto…" earns exactly that ambiguity).
- * Hosts within ONE corroborated family agree on identity: the
- * most-corroborated registrable host of that family is verified.
+ *     genuine AMBIGUITY — nothing is boosted (a squatter loudly
+ *     titling itself "Zepto…" earns exactly that ambiguity, never a
+ *     resolution);
+ *   - padded vs exact label makes NO difference any more — a padded
+ *     family standing alone (examplemartdiscounts.com titled
+ *     "ExampleMart Discounts") is only ever an affinity candidate.
+ * Within one family, the most-cited registrable host carries the
+ * affinity. An unresolved target STAYS honestly unresolved: uncertainty
+ * and ambiguity are preserved, never guessed away.
  *
- * A verified destination joins plannerLaw.preferredDomains (the site:
- * companion wave, the fusion preferred-boost, the reranker's
- * user-designated authority tier — ORDER). For an ENFORCEABLE intent it
- * goes further (§7 propagation, 2026-11-04): task-scope's
- * applyVerifiedDestinations RESOLVES the target to the verified host,
- * and applyScopeToLaw folds it into mandatoryHosts — the admission wall
- * then holds a site-specific answer (price/stock/rating) INSIDE the
- * verified site, and unverifiable targets stay honestly unresolved
- * (discovery legal, but no false verification). Research intent stays
- * ordering-only: research is never scope-enforced. Universal by
- * construction: no brand table, no TLD guessing, no website list —
- * evidence comes only from the SERP the engines already returned. */
+ * Universal by construction: no brand table, no TLD guessing, no
+ * website list — evidence comes only from the SERP the engines
+ * already returned. */
 export interface DestinationEvidenceRow {
   url: string;
   title?: string;
@@ -373,7 +392,7 @@ function titleLeadsPhrase(title: string, phrase: string): boolean {
   }
 }
 
-export function corroborateDestinations(
+export function destinationAffinities(
   scope: TaskScope,
   rows: DestinationEvidenceRow[],
 ): { phrase: string; host: string }[] {
@@ -395,18 +414,16 @@ export function corroborateDestinations(
       fam.set(host, (fam.get(host) ?? 0) + 1);
       families.set(ln, fam);
     }
-    // zero families = no evidence; two+ families = honest ambiguity —
-    // in both cases NOTHING is verified (the target stays unresolved).
+    // zero families = no evidence; two+ families = honest AMBIGUITY —
+    // in both cases NOTHING is boosted (§4c: ambiguity is preserved,
+    // never guessed away; the target stays unresolved either way).
     if (families.size !== 1) continue;
-    const [famLabel, fam] = [...families.entries()][0];
-    // §7 credibility: a lone self-claiming PADDED label is the squatter
-    // shape (anyone can title-pad a lookalike); it verifies only through
-    // mutual corroboration — 2+ distinct registrable hosts of the same
-    // family. The exact brand label cannot be squatted, so a lone
-    // exact-label self-claim stands on its own.
-    // shortcut: a colluding squatter network across 2+ TLDs could still
-    // earn this; registry/WHOIS identity is the upgrade, out of scope.
-    if (famLabel !== pn && fam.size < 2) continue;
+    // §4c (2026-11-13): padded labels no longer need "corroboration"
+    // from sibling TLDs — same-family hosts self-declaring on lookalike
+    // domains is ONE voice, not independent evidence, so family size
+    // never decided anything real. A single self-claiming family is a
+    // candidate for ORDERING regardless of host count; ordering is
+    // cheap-to-reverse ranking, not identity verification.
     let best = "";
     let bestCount = -1;
     for (const [host, count] of [...families.values()][0]) {
@@ -535,11 +552,34 @@ export function applyScopeToPackets<T extends EvidencePacket>(packets: T[], law:
 
 /* ── sufficiency (§11.14) ────────────────────────────────────────────── */
 
+/**
+ * §5d LIST-COMPLETENESS axis: how completely an enumerable ask is
+ * addressed, as far as the deterministic answer-support law can certify.
+ * "addressed" means the law FOUND an un-hedged, predicate-bearing answer
+ * — it never claims a globally exhaustive list. "unknown" stays explicit.
+ */
+export type ListCompleteness =
+  | "addressed"
+  | "not_addressed"
+  | "unknown"
+  | "not_enumerative";
+
 export interface SufficiencyReport {
   /** Task-fit source sufficiency (WS19): named-primary task → settled
    *  by the named authority itself; open task → ≥2 usable domains. */
   enoughSources: boolean;
+  /** LEXICAL+GAP GATE (§5d anatomy note): the legacy expression
+   *  (coverage ≥ 0.6 && !needsGapSearch) is PRESERVED for gate/wire
+   *  continuity — but it is a GATE, not a claim-support assertion. The
+   *  honest support statement is claimSupport below. */
   keyClaimsSupported: boolean;
+  /** CLAIM-SUPPORT axis (§5d, 2026-11-13 brief), separated from lexical
+   *  coverage: the answer-support law's tri-state verdict. "unknown" is
+   *  never promoted to supported nor flattened to unsupported. */
+  claimSupport: SupportStatus;
+  /** LIST-COMPLETENESS axis (§5d), separate from claim support: the
+   *  list-completeness reading of the enumerative-ask + support axes. */
+  listCompleteness: ListCompleteness;
   /** Banded asks must be EVIDENCED by a dated in-band passage — an
    *  undated page proves retrieval, not publication (WS19). */
   freshnessOk: boolean;
@@ -570,34 +610,198 @@ function countedSourceIds(packets: EvidencePacket[]): Set<string> {
   return ok;
 }
 
-// Contradiction scan: same metric word, different numeric values from
-// DIFFERENT sources. Currency symbols stay outside the pattern body so
-// the Rust mirror can share the ASCII pattern (post-check adds them).
-const METRIC_VALUE_RE =
-  /\b(price|cost|salary|revenue|funding|valuation|population|score|rating)\b\D{0,12}?(\d[\d,]*(?:\.\d+)?)/gi;
+// Contradiction scan (TS-only — the planner_law.rs mirror died with the
+// 2026-11-03 TS rollback; the stale "Rust mirror" parity comment retired
+// 2026-11-13 §5).
+//
+// §5 law (2026-11-13 brief): "Compare the same entity/variant/metric/
+// unit/place/time before declaring a contradiction. Alpha's price and
+// Beta's price are not contradictory merely because they differ."
+// A metric is suspected conflicting ONLY when a cross-source value PAIR
+// passes the comparability gate:
+//   • the NUMBERS differ — 10.50 and 10.5 are ONE value (the old scan
+//     compared value STRINGS and fabricated differences out of format);
+//   • the units do not contradict — explicit currencies or scales that
+//     DISAGREE (€ vs $, "million" vs "billion") end comparability; an
+//     absent unit is a WILDCARD, so "10.50 dollars" vs plain "12.00"
+//     stays comparable (missing unit metadata proves nothing);
+//   • the clause anchors are not DISJOINT — content words (entity,
+//     variant, place, year) in a fixed window around the match.
+//     {vantage-x, pro, tablet} vs {corvus-y, laptop} proves two
+//     subjects, not one conflict. Generic category words ("model",
+//     "version", ...) name a KIND, never the compared value, so they
+//     never anchor; and a MISSING anchor on either side keeps the pair
+//     comparable — the passages were collected FOR this task's subject,
+//     and inventing a separation guesses exactly as hard as inventing a
+//     conflict.
+// The scan only ever SUSPENDS a suspicion (it adds gap-wave demand and
+// blocks stopEarly), so an incomparable pair fails toward honest
+// unknown: no "conflicting ..." claim is ever asserted from an
+// unproven pair. The metric vocabulary is the same English word list
+// the scan has always used (documented limitation: non-Latin passages
+// never match the pattern at all), now derived once so the pattern and
+// the anchor filter can never drift apart.
+const CONTRA_METRIC_WORDS = [
+  "price", "cost", "salary", "revenue", "funding", "valuation",
+  "population", "score", "rating",
+];
+const METRIC_VALUE_RE = new RegExp(
+  String.raw`\b(${CONTRA_METRIC_WORDS.join("|")})\b\D{0,12}?(\d[\d,]*(?:\.\d+)?)`,
+  "gi",
+);
+const CONTRA_METRIC_FORMS = new Set([
+  ...CONTRA_METRIC_WORDS, "prices", "costs", "salaries", "revenues",
+  "valuations", "populations", "scores", "ratings",
+]);
+// Anchor noise classes (English-only, exactly like the metric pattern):
+const CONTRA_ANCHOR_STOP = new Set([
+  "the", "a", "an", "and", "or", "but", "so", "then", "than", "of", "in",
+  "on", "at", "to", "for", "from", "by", "with", "as", "is", "are", "was",
+  "were", "be", "been", "being", "it", "its", "this", "that", "these",
+  "those", "there", "here", "they", "them", "their", "he", "she", "his",
+  "her", "not", "no", "very", "more", "most", "other", "some", "only",
+  "also", "just", "into", "over", "under", "about", "per", "each", "every",
+]);
+const CONTRA_GENERIC_WORDS = new Set([
+  "model", "models", "version", "versions", "variant", "variants",
+  "edition", "editions", "product", "products", "item", "items", "unit",
+  "units", "plan", "plans", "tier", "tiers", "package", "packages",
+  "option", "options", "type", "types", "kind", "kinds", "release",
+  "releases", "update", "updates",
+]);
+const CONTRA_SCALE_RE = /\b(?:thousand|million|billion|trillion)\b/gi;
+const CONTRA_CURRENCY_RE =
+  /[$€£₹]|\b(?:usd|dollars?|eur|euros?|gbp|pounds?|inr|rupees?|yen|yuan|renminbi|won|krw|cad|aud|chf|brl|rub|lira|dirham|rial)\b/giu;
+const CURRENCY_CANON: Record<string, string> = {
+  $: "usd", "€": "eur", "£": "gbp", "₹": "inr",
+  usd: "usd", dollar: "usd", dollars: "usd",
+  eur: "eur", euro: "eur", euros: "eur",
+  gbp: "gbp", pound: "gbp", pounds: "gbp",
+  inr: "inr", rupee: "inr", rupees: "inr",
+  yen: "jpy", yuan: "cny", renminbi: "cny",
+  won: "krw", krw: "krw", cad: "cad", aud: "aud", chf: "chf",
+  brl: "brl", rub: "rub", lira: "try", dirham: "aed", rial: "sar",
+};
+const CONTRA_UNIT_WORDS = new Set([
+  "thousand", "million", "billion", "trillion", "usd", "dollars",
+  "dollar", "eur", "euros", "euro", "gbp", "pounds", "pound", "inr",
+  "rupees", "rupee", "yen", "yuan", "renminbi", "won", "krw", "cad",
+  "aud", "chf", "brl", "rub", "lira", "dirham", "rial",
+]);
+// Same tokenizer shape as task-scope's TOKEN_RE (Unicode-aware); the
+// §5 comparison gate is language-neutral even though the metric
+// pattern is English-only.
+const CONTRA_TOKEN_RE = /[\p{L}\p{N}][\p{L}\p{N}'&_.+#-]*/gu;
+
+// The unit token nearest the value across the three regions that can
+// legally touch it (the metric→value gap, then a small margin on each
+// side). Region bases are absolute passage offsets so distances are
+// comparable.
+function nearestUnitToken(
+  regions: [string, number][],
+  valueStart: number,
+  re: RegExp,
+): string | null {
+  let best: string | null = null;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const [text, base] of regions) {
+    for (const u of text.matchAll(re)) {
+      const dist = Math.abs(base + (u.index ?? 0) - valueStart);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = u[0];
+      }
+    }
+  }
+  return best;
+}
+
+// Entity/variant/place/time anchors: content words flanking the match
+// (the matched span itself — metric word, gap filler, value — never
+// anchors). Numeric tokens <3 chars are fragments, not anchors.
+function metricAnchors(head: string, tail: string, value: number): string[] {
+  const out: string[] = [];
+  for (const raw of `${head} ${tail}`.matchAll(CONTRA_TOKEN_RE)) {
+    const t = raw[0].toLowerCase();
+    if (CONTRA_ANCHOR_STOP.has(t)) continue;
+    if (CONTRA_GENERIC_WORDS.has(t)) continue;
+    if (CONTRA_METRIC_FORMS.has(t)) continue;
+    if (CONTRA_UNIT_WORDS.has(t)) continue;
+    if (/^\d/.test(t)) {
+      if (t.length < 3) continue;
+      if (Number(t.replace(/[.,]/g, "")) === value) continue; // the value itself
+    }
+    if (!out.includes(t)) out.push(t);
+  }
+  return out;
+}
+
+interface MetricHit {
+  sourceId: string;
+  value: number;
+  currency: string | null;
+  scale: string | null;
+  anchors: string[];
+}
 
 function detectContradictions(passages: { sourceId: string; passageText: string }[]): { metrics: string[]; suspected: boolean } {
-  const byMetric = new Map<string, Map<string, Set<string>>>();
+  const byMetric = new Map<string, MetricHit[]>();
   for (const p of passages) {
     for (const m of p.passageText.matchAll(METRIC_VALUE_RE)) {
       const metric = m[1].toLowerCase();
-      const value = m[2].replace(/,/g, "");
-      if (!byMetric.has(metric)) byMetric.set(metric, new Map());
-      const per = byMetric.get(metric)!;
-      if (!per.has(p.sourceId)) per.set(p.sourceId, new Set());
-      per.get(p.sourceId)!.add(value);
+      const value = Number(m[2].replace(/,/g, ""));
+      if (!Number.isFinite(value)) continue;
+      const start = m.index ?? 0;
+      const end = start + m[0].length;
+      const valueStart = end - m[2].length;
+      const beforeText = p.passageText.slice(Math.max(0, start - 16), start);
+      const gapText = m[0].slice(m[1].length, m[0].length - m[2].length);
+      const afterText = p.passageText.slice(end, Math.min(p.passageText.length, end + 16));
+      const regions: [string, number][] = [
+        [beforeText, start - beforeText.length],
+        [gapText, start + m[1].length],
+        [afterText, end],
+      ];
+      const cur = nearestUnitToken(regions, valueStart, CONTRA_CURRENCY_RE);
+      const scale = nearestUnitToken(regions, valueStart, CONTRA_SCALE_RE);
+      const hit: MetricHit = {
+        sourceId: p.sourceId,
+        value,
+        currency: cur ? CURRENCY_CANON[cur.toLowerCase()] ?? null : null,
+        scale: scale ? scale.toLowerCase() : null,
+        anchors: metricAnchors(
+          p.passageText.slice(Math.max(0, start - 90), start),
+          p.passageText.slice(end, Math.min(p.passageText.length, end + 90)),
+          value,
+        ),
+      };
+      if (!byMetric.has(metric)) byMetric.set(metric, []);
+      byMetric.get(metric)!.push(hit);
     }
   }
   const metrics: string[] = [];
-  for (const [metric, per] of byMetric) {
-    const values = new Set<string>();
-    let sourcesWithValues = 0;
-    for (const set of per.values()) {
-      if (set.size === 0) continue;
-      sourcesWithValues += 1;
-      for (const v of set) values.add(v);
+  for (const [metric, hits] of byMetric) {
+    let conflict = false;
+    outer: for (let i = 0; i < hits.length; i++) {
+      for (let j = i + 1; j < hits.length; j++) {
+        const a = hits[i];
+        const b = hits[j];
+        if (a.sourceId === b.sourceId) continue; // cross-source only (unchanged law)
+        if (a.value === b.value) continue; // same number, different format
+        if (a.currency && b.currency && a.currency !== b.currency) continue;
+        if (a.scale && b.scale && a.scale !== b.scale) continue;
+        if (
+          a.anchors.length &&
+          b.anchors.length &&
+          !a.anchors.some((t) => b.anchors.includes(t))
+        ) {
+          continue; // disjoint subject anchors — different things entirely
+        }
+        conflict = true;
+        break outer;
+      }
     }
-    if (sourcesWithValues >= 2 && values.size >= 2) metrics.push(metric);
+    if (conflict) metrics.push(metric);
   }
   return { metrics, suspected: metrics.length > 0 };
 }
@@ -608,19 +812,41 @@ function detectContradictions(passages: { sourceId: string; passageText: string 
  * inside a deliberately generous window — a page re-dated on update can
  * legitimately sit just outside the nominal band. An unparseable date
  * passes: absence of a parseable date is not proof of staleness.
+ *
+ * §5 (2026-11-13 brief): "Invalid/future dates must not automatically
+ * satisfy freshness." The window is TWO-SIDED now. A parseable stamp
+ * may lead the present by at most FRESHNESS_FUTURE_TOLERANCE_MS —
+ * publication metadata carries timezone/clock slop, so a page stamped
+ * slightly ahead is real — but anything further ahead (bogus or
+ * epoch-junk stamps) can never EVIDENCE a banded ask. The old
+ * single-sided lookback (now - t <= band) passed EVERY future date,
+ * because now - t is negative; "published 2099" silently satisfied
+ * "this week". Unparseable dates keep passing (that law is untouched).
+ *
+ * §5f (2026-11-13 brief): this window rides EVERY typed time stamp a
+ * passage carries — publication AND update — so a bogus future UPDATE
+ * stamp can never satisfy the band either.
  */
-const FRESHNESS_LOOKBACK_DAYS: Record<string, number> = {
+// Exported (2026-11-13 brief §5 evidence-reuse law): the journal reuse
+// re-check in lib/persistence/research-journal.ts MIRRORS this table as a
+// leaf-local constant (importing planner-law there would drag metasearch/
+// reranker into the persistence graph via query-planner). The mirror is
+// pinned ≡ to these exact values by a test — drift is a test failure.
+export const FRESHNESS_LOOKBACK_DAYS: Record<string, number> = {
   realtime: 2,
   day: 3,
   week: 10,
   month: 45,
   year: 400,
 };
-function publishedAtWithinBand(publishedAt: string, freshness: string): boolean {
-  const t = Date.parse(publishedAt);
+export const FRESHNESS_FUTURE_TOLERANCE_MS = 86_400_000; // one day of clock/tz slop
+function stampWithinBand(stamp: string, freshness: string): boolean {
+  const t = Date.parse(stamp);
   if (!Number.isFinite(t)) return true;
+  const now = Date.now();
+  if (t - now > FRESHNESS_FUTURE_TOLERANCE_MS) return false;
   const days = FRESHNESS_LOOKBACK_DAYS[freshness] ?? 400;
-  return Date.now() - t <= days * 86_400_000;
+  return now - t <= days * 86_400_000;
 }
 
 /**
@@ -645,14 +871,33 @@ export function evaluateSufficiency(
   // While the coverage evaluator still sees an open answer unit
   // (needsGapSearch), key claims must not be declared supported — three
   // domains repeating the question vocabulary is the audited failure.
+  // §5d (2026-11-13 brief) ANATOMY: this expression stays EXACTLY as-is —
+  // it is a GATE over (lexical score, dispatch state) and every gate
+  // built on it keeps its behavior. What no longer holds is treating it
+  // as the claim-support ANSWER: the axes below report the anatomy
+  // separately, and unknown support stays explicit.
   const keyClaimsSupported = coverage.coverage >= 0.6 && !coverage.needsGapSearch;
+  const claimSupport: SupportStatus = coverage.answerSupport;
+  const listCompleteness: ListCompleteness = !coverage.enumerativeAsk
+    ? "not_enumerative"
+    : coverage.answerSupport === "supported"
+      ? "addressed"
+      : coverage.answerSupport === "unsupported"
+        ? "not_addressed"
+        : "unknown";
 
   // Primary evidence = what the USER (or the armed task scope) named.
-  // preferredDomains is an evidence-corroborated INFERENCE and by design
-  // an ordering boost only (see corroborateDestinations) — a lookalike
-  // that merely earned corroboration must never satisfy the "primary
-  // present" gate (2026-11-04 audit fix).
-  const primaries = [...law.mandatoryHosts, ...law.allowedDomains];
+  // preferredDomains is an inference and by design an ordering boost
+  // only (see destinationAffinities) — a lookalike that merely earned
+  // affinity must never satisfy the "primary present" gate
+  // (2026-11-04 audit fix, §4c-confirmed: ordering never resolves).
+  // §4c: namedScopeHosts carries a site_info/compare_sites scope's own
+  // resolved authority for THIS task-fit law — naming a source is a
+  // research-subject fact, and WS19's "task named its authority"
+  // exemption survives even though only OPERATE now walls evidence.
+  const primaries = [
+    ...new Set([...law.mandatoryHosts, ...law.namedScopeHosts, ...law.allowedDomains]),
+  ];
   const namedPrimary = primaries.length > 0;
   const primaryPresent =
     !namedPrimary ||
@@ -688,9 +933,25 @@ export function evaluateSufficiency(
   // ask passes only when at least one kept passage carries a real
   // publication date inside the band. Dated-but-stale still fails, and
   // the gap demand asks for dated evidence (`${entity} ${year}` base).
+  const stampInBand = (stamp: string | undefined): boolean =>
+    !!stamp && stampWithinBand(stamp, decision.freshness);
+  // §5f (2026-11-13 brief) time-kind separation: the band is satisfied by
+  // EITHER typed kind under the SAME two-sided law — a guide republished
+  // last week genuinely IS fresh for a "this week" ask (the publication-
+  // only check forced a wasted gap search while the freshest source was
+  // already in hand), and an undated document with an in-band update
+  // stamp still evidences temporal applicability. ONE exception:
+  // "realtime". A live-value ask (price / score / version NOW) is
+  // evidenced only by freshly PUBLISHED content — an ancient page whose
+  // typo-fix edit landed an hour ago is not a fresh quote — so an update
+  // stamp must never satisfy the realtime band (counterexample-pinned).
   const freshnessOk =
     !freshnessBanded ||
-    kept.some((p) => p.publishedAt && publishedAtWithinBand(p.publishedAt, decision.freshness));
+    kept.some(
+      (p) =>
+        stampInBand(p.publishedAt) ||
+        (decision.freshness !== "realtime" && stampInBand(p.modifiedAt)),
+    );
 
   const contradiction = detectContradictions(kept);
   const pagesUseful = counted.size >= 1;
@@ -702,6 +963,8 @@ export function evaluateSufficiency(
   return {
     enoughSources,
     keyClaimsSupported,
+    claimSupport,
+    listCompleteness,
     freshnessOk,
     primaryPresent,
     independentDomains,
@@ -766,7 +1029,7 @@ export function buildGapDemand(
     reasons.push("conflicting values across sources");
   }
   if (!sufficiency.primaryPresent) {
-    missing.push(`primary source (${law.mandatoryHosts[0] ?? law.allowedDomains[0] ?? law.preferredDomains[0] ?? "asked-for source"})`);
+    missing.push(`primary source (${law.mandatoryHosts[0] ?? law.namedScopeHosts[0] ?? law.allowedDomains[0] ?? law.preferredDomains[0] ?? "asked-for source"})`);
     desired.push("official_docs");
     reasons.push("official/primary source missing");
   }
@@ -791,7 +1054,8 @@ export function buildGapDemand(
     bases.push(`${sufficiency.contradictionMetrics[0]} ${entity} official`);
   }
   if (!sufficiency.primaryPresent) {
-    const d = law.mandatoryHosts[0] ?? law.allowedDomains[0] ?? law.preferredDomains[0];
+    const d =
+      law.mandatoryHosts[0] ?? law.namedScopeHosts[0] ?? law.allowedDomains[0] ?? law.preferredDomains[0];
     if (d) bases.push(`${entity} site:${d}`);
   }
   if (!sufficiency.freshnessOk) bases.push(`${entity} ${year}`);

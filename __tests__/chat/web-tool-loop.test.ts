@@ -11,7 +11,8 @@
  *   - citation seeds merge into the [S#] map and re-emit a web_meta frame
  *     (the hooks/useChat OVERWRITE law);
  *   - begin/endUserTurn fires exactly once for the WHOLE loop (Rule 5);
- *   - think-tag scrubbing matches the passthrough path byte-for-byte.
+ *   - the wire is RAW: `<think>` bytes forwarded verbatim; the client's own
+ *     splitter does the field routing (2026-11-13 brief §2).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
@@ -80,6 +81,7 @@ function sseResponse(sse: string, chunkSize = 97): unknown {
   return {
     ok: true,
     status: 200,
+    headers: new Headers({ "content-type": "text/event-stream" }),
     body: {
       getReader: () => ({
         read: async () => {
@@ -128,7 +130,12 @@ function channelFor(h: Harness): WebProgressChannel {
 }
 
 function payloadFor(): any {
-  return { model: "test-model", messages: [{ role: "user", content: "what is the latest?" }] };
+  // Subject-bearing follow-up (evidence-reuse law 2026-11-13): the old
+  // vector "what is the latest?" shared ONLY generic vocabulary with the
+  // journal — precisely the "one generic token + recency" reuse the brief
+  // forbids. Rehydration mechanics (slot law, aliases, pills) are pinned
+  // identically either way.
+  return { model: "test-model", messages: [{ role: "user", content: "what did Voltara Systems ship?" }] };
 }
 
 async function drive(
@@ -152,7 +159,7 @@ async function drive(
   await runWebToolLoop({
     payload: opts.payload ?? payloadFor(),
     lastUserIdx: 0,
-    fullText: "what is the latest?",
+    fullText: "what did Voltara Systems ship?",
     model: "test-model",
     depth: opts.depth ?? "standard",
     webCitationMap: opts.citationMap === undefined
@@ -227,16 +234,31 @@ describe("plain-answer round", () => {
     expect(sent.tools.map((t: any) => t.function.name)).toEqual(["web_search", "read_page"]);
   });
 
-  it("think tags are scrubbed on the wire, same as the passthrough path", async () => {
+  // 2026-11-13 brief §2 (retired the wire scrubber in BOTH engines): the wire
+  // is RAW — `<think>` bytes ride through verbatim and the CLIENT's own
+  // splitter (lib/stream/parser.ts via createThinkSplitter) routes them to
+  // the reasoning channel. Nothing is deleted server-side, so no answer text
+  // can ever be silently erased. (The relay's split audit copy — content
+  // clean, reasoning kept — is pinned in browser_loop's Rust unit tests.)
+  it("wire stays RAW: <think> bytes arrive verbatim, single DONE preserved", async () => {
     const h = makeHarness();
-    await drive(h, [sseResponse(contentDelta("vis<think>hidden reasoning</think>ible") + finishFrame("stop") + DONE)]);
-    expect(h.rawText).toContain("visible");
-    expect(h.rawText).not.toContain("hidden");
+    const upstream = contentDelta("vis<think>hidden reasoning</think>ible") + finishFrame("stop") + DONE;
+    await drive(h, [sseResponse(upstream)]);
+    expect(h.rawText).toContain("vis<think>hidden reasoning</think>ible");
+    expect((h.rawText.match(/\[DONE\]/g) ?? []).length).toBe(1);
   });
 
   it("upstream HTTP failure uses the verbatim ruke_error contract, not close", async () => {
     const h = makeHarness();
-    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 500, text: async () => "model overloaded" })));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: false,
+        status: 500,
+        headers: new Headers(),
+        text: async () => "model overloaded",
+      })),
+    );
     await runWebToolLoop({
       payload: payloadFor(),
       lastUserIdx: 0,
@@ -556,18 +578,21 @@ describe("brief §5 — prior-evidence rehydration (journal as sole memory)", ()
   it("an irrelevant journal is never dumped into context (relevance gate)", async () => {
     // Scoring reads queries + titles + domains + urls (research-journal
     // tokens()) — so "irrelevant" must be irrelevant in ALL of them, not
-    // just the query line (the fixture's original title/url said "latest").
+    // just the query line. (2026-11-13 evidence-reuse law: this fixture
+    // formerly shared the "Voltara Systems" entity token with the new
+    // subject-bearing prompt — an ENTIRELY different company makes the
+    // disjointness law-visible instead of leaning on one scrubbed word.)
     mocks.readJournal.mockReturnValue([
       {
         at: JOURNAL_FIXTURE[0].at,
         currentDate: "2026-11-04",
-        queries: ["Voltara Series B funding valuation"],
+        queries: ["Halden Capital Series B funding valuation"],
         freshness: "any",
         sources: [
           {
-            url: "https://voltara.example/news/series-b",
-            title: "Voltara Systems raises Series B",
-            domain: "voltara.example",
+            url: "https://haldencapital.example/news/series-b",
+            title: "Halden Capital raises Series B",
+            domain: "haldencapital.example",
             publishedAt: "",
             fetchedAt: "2026-11-04T09:00:00.000Z",
             excerpt: "Halden Capital led the round.",

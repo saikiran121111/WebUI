@@ -1,14 +1,16 @@
 "use client";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Copy, Check, Pencil, CheckCircle2, AlertCircle, Zap, Info } from "lucide-react";
+import { Copy, Check, Pencil, CheckCircle2, AlertCircle, Zap, ChevronRight } from "lucide-react";
 import { cn } from "../lib/utils";
 import MarkdownRenderer from "./MarkdownRenderer";
 import ProcessingStatus from "./ProcessingStatus";
+import RukeMark from "./ui/RukeMark";
 import { copyText } from "../lib/render/clipboard";
 import { RichResultsBlock } from "./web-results/RichResultRenderer";
 import { SourcesFooter } from "./web-results/SourcesPanel";
 import type { Message } from "../lib/types";
+import "../styles/messages.css";
 
 // A user message pasted longer than this starts collapsed to a few lines —
 // people rarely re-read their own prompts, but they can expand on demand.
@@ -26,6 +28,13 @@ interface ChatMessageProps {
  * A single chat message. Memoized; the outer list in app/page.tsx owns the
  * one-shot entrance animation, so the message tree is stable between stream
  * chunks (only the live message's content changes — no per-token remounts).
+ *
+ * V7 migration (2026-12-09): messages frame on `.message` (margin-bottom 28,
+ * density overrides in tokens.css); user turns are right-aligned `.bubble-user`
+ * (17/17/5/17 radius, --theme-bubble); assistant turns carry the 23px RukeMark
+ * beside a `.message-body` column; the reasoning trigger stays a real button
+ * (thinking-trigger / "View reasoning" / "Hide reasoning" contracts) wearing
+ * the V7 state-dot + chevron + elapsed styling; actions live in `.msg-tools`.
  */
 export default memo(function ChatMessage({ message, onEdit, onSend }: ChatMessageProps) {
   const { role, content, reasoning, reasoningMs, state, toolCalls, attachments, citations, error, usedSkill } = message;
@@ -104,69 +113,56 @@ export default memo(function ChatMessage({ message, onEdit, onSend }: ChatMessag
   // ── User message ──────────────────────────────────────────────────────
   if (isUser) {
     return (
-      <div className="flex justify-end mb-4 group/user gap-2 items-start">
-        <div className="max-w-[85%] md:max-w-[75%]">
-          <div className="px-4 py-2.5 rounded-2xl rounded-br-lg bg-white/[0.07]">
-            <p
-              data-testid="user-message-bubble"
-              className={cn(
-                "text-sm leading-relaxed text-white/90 whitespace-pre-wrap select-text break-words",
-                isLongUserMessage && !userMsgExpanded && "user-msg-collapsed",
-              )}
-            >
-              {content}
-            </p>
-            {isLongUserMessage && (
-              <button
-                onClick={() => setUserMsgExpanded(v => !v)}
-                data-testid="user-msg-toggle"
-                aria-expanded={userMsgExpanded}
-                className="mt-1.5 flex items-center gap-1 text-[11px] font-medium
-                  text-white/40 hover:text-white/80 transition-colors duration-[120ms]">
-                {userMsgExpanded ? "Show less" : "Show more"}
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                  strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
-                  className={cn("transition-transform duration-[150ms]", userMsgExpanded && "rotate-180")}>
-                  <path d="m6 9 6 6 6-6" />
-                </svg>
-              </button>
+      <div className="message user-message">
+        <div className="bubble-user">
+          <p
+            data-testid="user-message-bubble"
+            className={cn(
+              "whitespace-pre-wrap select-text break-words",
+              isLongUserMessage && !userMsgExpanded && "user-msg-collapsed",
             )}
-            {attachments.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 mt-2 select-text">
-                {attachments.map(att => (
-                  <span key={att.id} className="text-[10px] px-1.5 py-0.5 rounded
-                    bg-white/[0.05] text-white/50 border border-[rgba(255,255,255,0.09)]">
-                    {att.name}
-                  </span>
-                ))}
-              </div>
-            )}
-            {urls.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 mt-2 select-text">
-                {urls.map((u, i) => (
-                  <a key={i} href={u} target="_blank" rel="noopener noreferrer"
-                    className="text-[10px] px-1.5 py-0.5 rounded
-                      bg-white/[0.05] text-white/50 border border-[rgba(255,255,255,0.09)]
-                      hover:text-white/85 hover:bg-white/[0.08] transition-colors
-                      max-w-full truncate"
-                    title={u}>
-                    {hostOf(u)}
-                  </a>
-                ))}
-              </div>
-            )}
-          </div>
+          >
+            {content}
+          </p>
+          {isLongUserMessage && (
+            <button
+              onClick={() => setUserMsgExpanded(v => !v)}
+              data-testid="user-msg-toggle"
+              aria-expanded={userMsgExpanded}
+              className="user-msg-toggle">
+              {userMsgExpanded ? "Show less" : "Show more"}
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+                className={cn(userMsgExpanded && "rotate-180")}>
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+          )}
+          {attachments.length > 0 && (
+            <div className="bubble-chip-row select-text">
+              {attachments.map(att => (
+                <span key={att.id} className="bubble-chip">{att.name}</span>
+              ))}
+            </div>
+          )}
+          {urls.length > 0 && (
+            <div className="bubble-chip-row select-text">
+              {urls.map((u, i) => (
+                <a key={i} href={u} target="_blank" rel="noopener noreferrer"
+                  className="bubble-chip" title={u}>
+                  {hostOf(u)}
+                </a>
+              ))}
+            </div>
+          )}
         </div>
 
-        {/* Edit button — outside bubble, appears on hover */}
+        {/* Edit button — outside bubble, appears on hover/focus */}
         {state !== "streaming" && (
           <button onClick={startEdit}
-            className="opacity-0 group-hover/user:opacity-100
-              transition-opacity duration-[120ms] p-1.5 rounded-lg
-              text-white/40 hover:text-white/85 hover:bg-white/[0.07]
-              flex-shrink-0 mt-0.5"
+            className="msg-edit-btn"
             aria-label="Edit message">
-            <Pencil className="w-3.5 h-3.5" />
+            <Pencil className="ui-icon" />
           </button>
         )}
 
@@ -190,144 +186,148 @@ export default memo(function ChatMessage({ message, onEdit, onSend }: ChatMessag
   // ── Assistant message ─────────────────────────────────────────────────
   return (
     <div
-      className="mb-5"
+      className="message assistant"
       id={"msg-" + message.id}
       data-testid="assistant-message"
       data-state={state}
     >
-      {/* Skill engine: the pill names the skill that fired for this reply. */}
-      {usedSkill && (
-        <div className="flex items-center gap-1.5 mb-2" data-testid="used-skill-pill">
-          <Zap className="w-3 h-3 text-white/50" />
-          <span className="text-[11px] font-medium text-white/45">
-            Used skill: <span className="text-white/80">{usedSkill}</span>
-          </span>
-        </div>
-      )}
+      {/* V7 assistant mark — 23px frame holding the 18px Ruke glyph. */}
+      <div className="assistant-mark" aria-hidden="true">
+        <RukeMark />
+      </div>
 
-      {/* Thinking indicator */}
-      {reasoning && !state?.startsWith("streaming") && (
-        <div className="flex items-center gap-2 py-1.5 mb-1.5">
-          <CheckCircle2 className="w-3 h-3 text-white/50" />
-          <span className="text-xs text-white/40 font-medium">
-            {reasoningMs ? `Thought for ${formatDuration(reasoningMs)}` : "Reasoned"}
-          </span>
-        </div>
-      )}
-
-      {/* Reasoning block */}
-      {reasoning && (
-        <ReasoningBlock text={reasoning} />
-      )}
-
-      {/* Error state — neutral surface, symbol + label, no red */}
-      {error && (
-        <div className="flex items-start gap-2.5 px-4 py-3 rounded-xl mb-3
-          bg-white/[0.03] border border-[rgba(255,255,255,0.12)]">
-          <AlertCircle className="w-4 h-4 text-white/60 flex-shrink-0 mt-0.5" />
-          <div className="flex-1">
-            <p className="text-sm text-white/75">{error}</p>
+      <div className="message-body">
+        {/* Skill engine: the pill names the skill that fired for this reply. */}
+        {usedSkill && (
+          <div className="used-skill-row" data-testid="used-skill-pill">
+            <Zap className="ui-icon used-skill-icon" />
+            <span>
+              Used skill: <span className="used-skill-name">{usedSkill}</span>
+            </span>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Tool calls */}
-      {toolCalls.length > 0 && (
-        <div className="space-y-1.5 mb-3">
-          {toolCalls.map(tc => (
-            <div key={tc.id} className="flex items-start gap-2 px-3 py-2 rounded-lg
-              bg-white/[0.02] border border-[rgba(255,255,255,0.07)] text-xs">
-              <div className="flex-1">
-                <span className="text-white/55 font-mono">{tc.name}</span>
-                {tc.args && (
-                  <span className="ml-2 text-white/30 font-mono text-[10px]">
-                    {tc.args.slice(0, 100)}
-                  </span>
-                )}
-              </div>
-              {tc.status === "error" && <AlertCircle className="w-3 h-3 text-white/60 flex-shrink-0" />}
-              {tc.status === "ok" && <CheckCircle2 className="w-3 h-3 text-white/50 flex-shrink-0" />}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Main content — user-selectable so answers (including their [S#]
-          source pills) can be copied/quoted in one motion. */}
-      {content && (
-        <div className="msg-content select-text">
-          <MarkdownRenderer
-            content={content}
+        {/* Reasoning block — V7 state dot + chevron + elapsed; the old
+            standalone "Thought for Ns" line folded into the trigger row
+            (greeting.spec still finds /Thought for/ as visible text). */}
+        {reasoning && (
+          <ReasoningBlock
+            text={reasoning}
+            reasoningMs={reasoningMs}
             streaming={state === "streaming"}
-            onSend={onSend}
-            decisionMode={message.decisionMode}
-            citationMap={citationMap}
           />
-          {message.fenceRepair && (
-            <div className="fence-repair-note" data-testid="fence-repair-note">{message.fenceRepair}</div>
-          )}
-          {citations.length > 0 && (
-            <CitationsBlock citations={citations} />
-          )}
-        </div>
-      )}
+        )}
 
-      {/* P5 rich-result surfaces (parallel to FenceRouter per §4 — artifacts
-          stay in markdown fences; retrieved web surfaces ride web_meta). */}
-      {richSurfaces && (
-        <div className="mt-3">
-          <RichResultsBlock
-            surfaces={richSurfaces}
-            citationMap={citationMap}
-            onFollowUp={onSend}
-          />
-        </div>
-      )}
+        {/* Error state — neutral surface, symbol + label, no red */}
+        {error && (
+          <div className="msg-note">
+            <AlertCircle className="ui-icon msg-note-icon" />
+            <div className="flex-1">
+              <p className="msg-note-text">{error}</p>
+            </div>
+          </div>
+        )}
 
-      {/* Streaming cursor */}
-      {state === "streaming" && content && (
-        <span className="inline-block w-[2px] h-4 ml-0.5 bg-white/80 animate-pulse" />
-      )}
+        {/* Tool calls */}
+        {toolCalls.length > 0 && (
+          <div className="tool-call-list">
+            {toolCalls.map(tc => (
+              <div key={tc.id} className="tool-call-row">
+                <div className="flex-1">
+                  <span className="font-mono tool-call-name">{tc.name}</span>
+                  {tc.args && (
+                    <span className="font-mono tool-call-args">
+                      {tc.args.slice(0, 100)}
+                    </span>
+                  )}
+                </div>
+                {tc.status === "error" && <AlertCircle className="ui-icon tool-call-flag" />}
+                {tc.status === "ok" && <CheckCircle2 className="ui-icon tool-call-flag" />}
+              </div>
+            ))}
+          </div>
+        )}
 
-      {/* Live processing line — the event-driven activity line (streaming
-          reliability law 2026-11-12: answer + narration stream LIVE, so
-          "nothing displayed yet" is no longer the only wait window). While
-          the turn streams, the line mounts when sources exist (clickable
-          trail alongside streamed text), when a real `web:activity` action
-          is in flight (search/read_page mid-round), or during the classic
-          first-token wait; pills carry on once the turn settles. */}
-      {state === "streaming" &&
-        (Object.keys(message.webCitations ?? {}).length > 0 ||
-          message.webActivity?.some(a => a.status === "started") ||
-          (!content && !reasoning)) && (
-        <ProcessingStatus message={message} />
-      )}
+        {/* Main content — user-selectable so answers (including their [S#]
+            source pills) can be copied/quoted in one motion. */}
+        {content && (
+          <div className="msg-content select-text" data-testid="answer-body">
+            <MarkdownRenderer
+              content={content}
+              streaming={state === "streaming"}
+              onSend={onSend}
+              decisionMode={message.decisionMode}
+              citationMap={citationMap}
+            />
+            {message.fenceRepair && (
+              <div className="fence-repair-note" data-testid="fence-repair-note">{message.fenceRepair}</div>
+            )}
+            {citations.length > 0 && (
+              <CitationsBlock citations={citations} />
+            )}
+          </div>
+        )}
 
-      {/* Actions */}
-      {state !== "streaming" && state !== "error" && (
-        <div className="flex items-center gap-1 mt-2">
-          {content && (
-            <button onClick={handleCopy} aria-live="polite"
-              className="msg-copy-btn flex items-center gap-1.5">
-              {copyStatus === "copied"
-                ? <><Check className="w-3 h-3 text-white/80" /><span className="text-white/80 text-xs">Copied</span></>
-                : copyStatus === "failed"
-                  ? <><AlertCircle className="w-3 h-3 text-white/60" /><span className="text-white/60 text-xs">Failed</span></>
-                  : <><Copy className="w-3 h-3" /><span className="text-xs">Copy</span></>}
-            </button>
-          )}
-          {citationMap && (
-            <SourcesFooter citationMap={citationMap} content={content} />
-          )}
-        </div>
-      )}
+        {/* P5 rich-result surfaces (parallel to FenceRouter per §4 — artifacts
+            stay in markdown fences; retrieved web surfaces ride web_meta). */}
+        {richSurfaces && (
+          <div className="mt-3">
+            <RichResultsBlock
+              surfaces={richSurfaces}
+              citationMap={citationMap}
+              onFollowUp={onSend}
+            />
+          </div>
+        )}
+
+        {/* Streaming cursor */}
+        {state === "streaming" && content && (
+          <span className="stream-cursor animate-pulse" />
+        )}
+
+        {/* Live processing line — the event-driven activity line (streaming
+            reliability law 2026-11-12: answer + narration stream LIVE, so
+            "nothing displayed yet" is no longer the only wait window). While
+            the turn streams, the line mounts when sources exist (clickable
+            trail alongside streamed text), when a real `web:activity` action
+            is in flight (search/read_page mid-round), or during the classic
+            first-token wait; pills carry on once the turn settles. */}
+        {state === "streaming" &&
+          (Object.keys(message.webCitations ?? {}).length > 0 ||
+            message.webActivity?.some(a => a.status === "started") ||
+            (!content && !reasoning)) && (
+          <ProcessingStatus message={message} />
+        )}
+
+        {/* Actions — V7 msg-tools row (.wr-action keeps web-results styling) */}
+        {state !== "streaming" && state !== "error" && (
+          <div className="msg-tools">
+            {content && (
+              <button onClick={handleCopy} aria-live="polite"
+                className={cn("msg-copy-btn", copyStatus === "copied" && "is-copied", copyStatus === "failed" && "is-failed")}>
+                {copyStatus === "copied"
+                  ? <><Check className="ui-icon" /><span>Copied</span></>
+                  : copyStatus === "failed"
+                    ? <><AlertCircle className="ui-icon" /><span>Failed</span></>
+                    : <><Copy className="ui-icon" /><span>Copy</span></>}
+              </button>
+            )}
+            {citationMap && (
+              <SourcesFooter citationMap={citationMap} content={content} />
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 });
 
-function ReasoningBlock({ text }: { text: string }) {
+function ReasoningBlock({ text, reasoningMs, streaming }: {
+  text: string;
+  reasoningMs?: number;
+  streaming: boolean;
+}) {
   const [expanded, setExpanded] = useState(false);
-  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
 
   // Stream-following inside the reasoning box, mirroring the chat list's
   // direction-aware pin in app/page.tsx: while the viewport sits at the
@@ -379,46 +379,37 @@ function ReasoningBlock({ text }: { text: string }) {
     });
   }, [text, expanded]);
 
-  const handleCopy = useCallback(async () => {
-    const ok = await copyText(text);
-    setCopyStatus(ok ? "copied" : "failed");
-    setTimeout(() => setCopyStatus("idle"), 2000);
-  }, [text]);
-
   return (
-    <div className="mb-3">
+    <div className="reasoning-block" data-state={streaming ? "active" : "complete"}>
       <button
         onClick={() => setExpanded(!expanded)}
-        className="thinking-trigger inline-flex items-center gap-1.5"
+        className="thinking-trigger"
         aria-expanded={expanded}
       >
-        <Info className="w-3.5 h-3.5 text-white/40" />
-        <span className="text-xs text-white/50">{expanded ? "Hide reasoning" : "View reasoning"}</span>
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-          strokeLinecap="round" strokeLinejoin="round"
-          className={cn("text-white/30 transition-transform duration-[150ms]", expanded && "rotate-180")}>
-          <path d="m6 9 6 6 6-6" />
-        </svg>
+        <span className="reasoning-state-dot" aria-hidden="true" />
+        <span>{expanded ? "Hide reasoning" : "View reasoning"}</span>
+        {reasoningMs ? (
+          <span className="reasoning-elapsed">Thought for {formatDuration(reasoningMs)}</span>
+        ) : null}
+        <ChevronRight className="reasoning-chevron" aria-hidden="true" />
       </button>
       {expanded && (
         <motion.div
           ref={boxRef}
+          // §3 nested-scroll boundary: the chat-list controller ignores
+          // wheel/touch events originating inside this scroller (its own
+          // controller above owns the intent).
+          data-nested-scroll
           initial={{ opacity: 0, height: 0, marginTop: 0 }}
           animate={{ opacity: 1, height: "auto", marginTop: 8 }}
           transition={{ duration: 0.25, ease: [0.25, 0.1, 0.25, 1] }}
           className="thinking-expanded"
         >
-          <div className="text-xs leading-relaxed text-white/45 whitespace-pre-wrap font-mono">
+          {/* No copy button here — user request 2026-12-09 ("we don't need
+              copy for thinking"); the message copy stays in msg-tools. */}
+          <div className="reasoning-detail">
             {text}
           </div>
-          <button onClick={handleCopy} aria-live="polite"
-            className="thinking-copy-btn mt-2.5 flex items-center gap-1.5 text-[11px] text-white/45">
-            {copyStatus === "copied"
-              ? <><Check className="w-3 h-3 text-white/80" /><span className="text-white/80">Copied</span></>
-              : copyStatus === "failed"
-                ? <><AlertCircle className="w-3 h-3 text-white/60" /><span className="text-white/60">Failed</span></>
-                : <><Copy className="w-3 h-3" /><span>Copy</span></>}
-          </button>
         </motion.div>
       )}
     </div>
@@ -427,22 +418,21 @@ function ReasoningBlock({ text }: { text: string }) {
 
 function CitationsBlock({ citations }: { citations: any[] }) {
   return (
-    <div className="mt-4 pt-3 border-t border-[rgba(255,255,255,0.09)] space-y-1.5">
-      <div className="text-[10px] font-semibold text-white/30 uppercase tracking-widest">
+    <div className="citations-block">
+      <div className="citations-heading">
         Sources
       </div>
       {citations.map(c => (
         <a key={c.n} href={c.url} target="_blank" rel="noopener noreferrer"
-          className="flex items-start gap-2 group/cite p-2 rounded-lg
-            hover:bg-white/[0.03] transition-colors duration-[120ms]">
-          <span className="text-xs font-medium text-white/40 flex-shrink-0">[{c.n}]</span>
-          <div className="flex-1 min-w-0">
-            <div className="text-xs text-white/75 group-hover/cite:text-white/95 truncate">
+          className="citation-row">
+          <span className="citation-index">[{c.n}]</span>
+          <div className="citation-body">
+            <div className="citation-title">
               {c.title}
             </div>
-            <div className="text-[10px] text-white/30 truncate">{c.domain}</div>
+            <div className="citation-domain">{c.domain}</div>
           </div>
-          <svg className="w-3 h-3 text-white/20 flex-shrink-0 mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <svg className="citation-ext ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <path d="M7 17 17 7M7 7h10v10" />
           </svg>
         </a>
@@ -473,14 +463,14 @@ function EditModal({
       aria-modal="true"
       aria-label="Edit message"
     >
-      <div className="fixed inset-0 bg-black/70 backdrop-blur-sm" />
+      <div className="edit-modal-backdrop" />
       <motion.div
         initial={{ opacity: 0, scale: 0.96, y: 8 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.96, y: 8 }}
         transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
         onClick={e => e.stopPropagation()}
-        className="surface-glass relative w-full max-w-lg rounded-2xl shadow-2xl shadow-black/60"
+        className="surface-glass relative w-full max-w-lg rounded-2xl edit-modal-panel"
       >
         <textarea
           ref={textareaRef as React.RefObject<HTMLTextAreaElement>}
@@ -489,24 +479,16 @@ function EditModal({
           onKeyDown={onKeyDown}
           rows={4}
           autoFocus
-          className="w-full bg-transparent text-white/90 placeholder-white/30 text-sm
-            leading-relaxed outline-none resize-none p-4 pb-3"
+          className="edit-modal-textarea"
           placeholder="Edit message…"
         />
-        <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-[rgba(255,255,255,0.09)]">
+        <div className="edit-modal-footer">
           <button onClick={onCancel}
-            className="px-3 py-1.5 text-xs font-medium rounded-lg
-              text-white/55 hover:text-white/90 hover:bg-white/[0.06]
-              transition-colors duration-[120ms]">
+            className="edit-modal-cancel">
             Cancel
           </button>
           <button onClick={onSave} disabled={!value.trim()}
-            className={cn(
-              "px-3.5 py-1.5 text-xs font-medium rounded-lg transition-all duration-[120ms]",
-              value.trim()
-                ? "bg-white text-black hover:bg-white/90"
-                : "bg-white/[0.07] text-white/30 cursor-default",
-            )}>
+            className="edit-modal-save">
             Save & regenerate
           </button>
         </div>

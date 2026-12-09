@@ -1014,21 +1014,24 @@ test("large folder tree with │ spacers renders interactive and never flickers 
 });
 
 test("highlighting and indentation apply mid-stream, not only when the fence closes", async ({ page }) => {
+  // 200 handlers ≈ 13.6k chars — past the long-block threshold, so this
+  // replays the exact shape that failed live: a long "complete code" fence
+  // that stayed plain until generation finished.
   const blockSource = Array.from(
-    { length: 80 },
+    { length: 200 },
     (_, i) => `def handler_${String(i).padStart(2, "0")}():\n    result = compute(${i})  # work\n    return result`,
   ).join("\n");
-  // Paced SSE, not route.fulfill: fulfill delivers the whole body in one
-  // chunk, so the message flips to "complete" before the async highlight can
-  // ever paint mid-stream. This server writes frames every 20ms BUT inserts
-  // realistic 240ms quiet pauses every 55 frames: a real model stream is
-  // bursty, and the documented fence contract is "highlight once the fence
-  // has been quiet for at least 150 ms" (§5.3). A pure 20ms metronome never
-  // lets the fence go quiet, so the debounce can only fire after the stream
-  // ends and the colors race the streaming→complete flip (loses by ~50ms on
-  // the responsive Rust-backed stack). The pauses simulate token-burst
-  // boundaries; the assertions are unchanged and still require colors to
-  // land while data-state="streaming".
+  // Continuous paced SSE, NOT route.fulfill: fulfill delivers the whole body
+  // in one chunk, so the message flips to "complete" before the async
+  // highlight can ever paint mid-stream.  This server writes a 40-char frame
+  // every 20ms with NO quiet pauses — the harshest realistic shape, because
+  // a frame-batched stream delivers chunks faster than Shiki can tokenize a
+  // growing block.  Two regressions are encoded here: (1) an in-flight
+  // highlight result discarded on every new chunk (the old per-effect
+  // `cancelled` flag) never painted without a long quiet gap, and (2) the
+  // >10k-char cap kept long fences plain until completion.  Colors must land
+  // while data-state="streaming" with zero gaps and a block past the
+  // long-block threshold.
   const fullSource = "```python\n" + blockSource + "\n```";
   const frames: string[] = [];
   for (let i = 0; i < fullSource.length; i += 40) {
@@ -1046,7 +1049,7 @@ test("highlighting and indentation apply mid-stream, not only when the fence clo
         return;
       }
       res.write(frames[frameIndex++]);
-      timer = setTimeout(pump, frameIndex % 55 === 0 ? 240 : 20);
+      timer = setTimeout(pump, 20);
     };
     timer = setTimeout(pump, 0);
     req.on("close", () => clearTimeout(timer));
@@ -1070,12 +1073,57 @@ test("highlighting and indentation apply mid-stream, not only when the fence clo
   await expect(streamingColored.first()).toBeVisible({ timeout: 10_000 });
 
   // Leading indentation is preserved mid-stream inside the highlighted body.
-  const hasIndent = await page
+  // A block past LONG_BLOCK_CHARS paints at the relaxed 1500 ms cadence, so
+  // the highlighted HTML briefly lags the stream — poll until the indent lands
+  // instead of sampling one early frame (which would still show only the
+  // first throttled pass's leading characters).
+  const body = page
     .locator('[data-testid="assistant-message"][data-state="streaming"] .code-block-body')
-    .first()
-    .evaluate(body => (body.textContent ?? "").includes("    result = compute"));
+    .first();
+  const deadline = Date.now() + 8_000;
+  let hasIndent = false;
+  while (Date.now() < deadline && !hasIndent) {
+    if ((await body.count()) > 0) {
+      hasIndent = await body.evaluate(el => (el.textContent ?? "").includes("    result = compute"));
+    }
+    if (!hasIndent) await page.waitForTimeout(150);
+  }
   expect(hasIndent).toBe(true);
 
   await page.locator(ASSISTANT_DONE).first().waitFor({ timeout: 30_000 });
   server.close();
+});
+
+test("plain-text fences render in the readable format: code-plain class, wrap on by default", async ({ page }) => {
+  // The reported case: a math derivation in a ```text fence.  Long lines must
+  // fold instead of hiding behind a horizontal scrollbar, and the type must
+  // read as prose, not code.
+  const longLine =
+    "z^(1) = W^(1) a^(i-1) + b^(1)   (pre-activation)  —  a very long derivation line that must fold instead of forcing a horizontal scrollbar.";
+  await mockStream(page, "```text\nForward propagation:\n" + longLine + "\na^(i) = tanh(z^(i))\n```");
+  await page.goto("http://localhost:3000/");
+  await send(page, "explain the derivation");
+
+  const block = page.locator('[data-testid="code-block"]');
+  await expect(block).toHaveClass(/code-plain/);
+  await expect(block).toHaveAttribute("data-lang", "Plain text");
+
+  // Grammar-less blocks get reading-comfort type: one step larger (0.875rem
+  // = 14px at the default 16px root) and full-contrast text.
+  await expect(block.locator("code")).toHaveCSS("font-size", "14px");
+
+  // Wrap is seeded ON: long lines fold, no horizontal scrollbar.
+  const body = block.locator('[data-testid="code-body"]');
+  await expect(body.locator("pre")).toHaveCSS("white-space", "pre-wrap");
+  const overflow = await body.evaluate(el => el.scrollWidth - el.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+  const wrapBtn = block.locator('button[aria-label="Toggle line wrapping"]');
+  await expect(wrapBtn).toHaveClass(/is-active/);
+  await expect(wrapBtn).toHaveAttribute("aria-pressed", "true");
+
+  // Toggling still restores the exact layout when the user needs it.
+  await wrapBtn.click();
+  await expect(body.locator("pre")).toHaveCSS("white-space", "pre");
+  await expect(wrapBtn).not.toHaveClass(/is-active/);
+  await expect(wrapBtn).toHaveAttribute("aria-pressed", "false");
 });

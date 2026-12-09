@@ -22,11 +22,13 @@
 //!    are otherwise released UNTOUCHED: the harness never qualifies a claim
 //!    "(unverified)", and a minted citation is NEVER removed, moved or
 //!    altered — even when an adjacent marker in the same sentence is fake.
-//!  R2 SEMANTIC SUPPORT (the model's, diagnosis-only since MHR-F): the
-//!    volatile-claim detectors (currency/percent/rating/temperature/date/
-//!    coordinate/price- or weather-word + digit, no resolving [S#]) live in
-//!    diagnose_research_answer ONLY — reported to the model once through
-//!    the byte-locked harness feedback, never rewritten on release.
+//!  R2 SEMANTIC SUPPORT (the model's; diagnosis CLOSED to log telemetry
+//!    by the 2026-11-13 brief): the volatile-claim detectors (currency/
+//!    percent/rating/temperature/date/coordinate/price- or weather-word +
+//!    digit, no resolving [S#]) live in diagnose_research_answer ONLY —
+//!    written to the SERVER LOG (tracing::warn!), never to the model,
+//!    never rewritten on release. They are lexical PRIORS that over-match
+//!    (a '%' in CSS) and under-match; a flag decides nothing user-visible.
 //!  R3 action check (kept at release): research-claiming wording on a turn
 //!    where NOTHING was retrieved (empty citation map, no successful ledger
 //!    action) gets a prepended server-attested check line. The LEDGER
@@ -37,18 +39,25 @@
 //! idempotency law: the integrity layer only REMOVES bytes, so released
 //! text is safe to persist, replay, and audit again on follow-up turns.
 //!
-//! MHR-D (brief 2026-11-05) adds the NON-DESTRUCTIVE half:
-//! [`diagnose_research_answer`] runs the SAME detectors but only REPORTS
-//! the server's actual state (fabricated markers, unsupported sentences
-//! VERBATIM, research wording without retrieval). The loop holds a
-//! diagnosed-bad answer back and injects ONE byte-locked feedback message
-//! ([`build_answer_feedback`] — pinned by the matrix's mhrD section) into
-//! the EXISTING tool loop; the MODEL then decides the next action. The
-//! harness never rewrites semantics with thresholds or phrase patches.
-//! MHR-F (WS26, 2026-11-06) CLOSED that half-state: the release audit
-//! enforces CITATION INTEGRITY only, and semantic support rides the
-//! diagnosis→feedback channel alone (the mhrF matrix section pins the
-//! separation).
+//! MHR-D (brief 2026-11-05) added the NON-DESTRUCTIVE half; the
+//! 2026-11-13 brief CLOSED its destructive tail. The loop used to RETRACT
+//! a flagged answer (an empty-contentText revise erasing live text) and
+//! feed ONE byte-locked "[Harness feedback]" message back into the tool
+//! loop. That lifecycle silently deleted and regenerated whole answers on
+//! a heuristic flag, and its header claimed the answer text "was held
+//! back and NOT released to the human" — the feedback bytes never reached
+//! the human at all, so the report was not a truthful account of where
+//! the text went. [`diagnose_research_answer`] now exists for SERVER
+//! TELEMETRY ONLY (the loop emits tracing::warn!): released text changes
+//! only via R1/R3, the model is never lectured, no streamed text is
+//! erased, and no regeneration round is bought by a flag. Detector laws
+//! pinned by the matrix (`diagnose`/`separation` sections): DATE
+//! VALIDITY — an a/b/c numeral triple is a date only if it reads
+//! plausibly as m/d/y or d/m/y with a 2-4 digit year ("31/39/40"
+//! compiler line numbers are NOT a date); HEDGE LAW — the word
+//! "unverified" never bypasses the report; CITATION IDENTITY — a
+//! resolvable [S#] proves the reference resolves, NOT that its passage
+//! supports the sentence.
 //!
 //! Cross-language byte-lock: BOTH this module and the TS side read the ONE
 //! vendored truth matrix `rust-backend/fixtures/answer-release/matrix.json`
@@ -83,8 +92,14 @@ static RE_RATING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(?:rated|rating|score|stars?)\b|\bout of \d").unwrap());
 static RE_TEMP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)°\s?[CF]\b|\b(?:degrees?|celsius|fahrenheit)\b").unwrap());
+// Date law (matrix "D", 2026-11-13): an a/b/c numeral triple is a date
+// only when the first two fields fit a PLAUSIBLE m/d OR d/m ordering with
+// a 2-4 digit year ("31/39/40" compiler line numbers, "13/45/2026"
+// ratios — not dates). ⇔ TS RE_DATE stays pattern-equivalent; neither
+// half uses lookaround (the regex crate forbids it; the TS mirror does
+// not need it).
 static RE_DATE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?,?\s+\d{4}\b|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}/\d{1,2}/\d{2,4}\b")
+    Regex::new(r"(?i)\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?,?\s+\d{4}\b|\b\d{4}-\d{2}-\d{2}\b|\b(?:(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])/(?:0?[1-9]|1[0-2]))/\d{2,4}\b")
         .unwrap()
 });
 static RE_COORDS: LazyLock<Regex> =
@@ -123,11 +138,6 @@ static RE_RESEARCH_WORDING: LazyLock<Regex> = LazyLock::new(|| {
 static RE_MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[S(\d+)\]").unwrap());
 static RE_DOUBLE_SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" {2,}").unwrap());
 static RE_PUNCT_SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" ([.,;:!?])").unwrap());
-/// Kept for the DIAGNOSIS half only (MHR-F): sentences that already carry
-/// "unverified" wording are not re-reported as unsupported. The release
-/// path no longer produces or inspects qualifiers at all.
-static RE_UNVERIFIED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)unverified").unwrap());
-
 fn marker_ids(s: &str) -> Vec<String> {
     RE_MARKER
         .captures_iter(s)
@@ -142,12 +152,15 @@ fn marker_ids(s: &str) -> Vec<String> {
 /// `retrieved` is computed by the CALLER from server state (citation map /
 /// action ledger) — never from model prose.
 pub fn audit_research_answer(text: &str, citations: &HashSet<String>, retrieved: bool) -> String {
-    let repaired = audit_prose(text, citations);
+    let segs = scan_markdown(text);
+    let repaired = audit_prose(&segs, citations);
     // R3: the ledger decides, not the prose. Only when the server knows the
-    // turn retrieved NOTHING does research-claiming wording get flagged.
+    // turn retrieved NOTHING does research-claiming wording get flagged -- and
+    // only wording the renderer treats as PROSE, never bytes inside a code
+    // sample (F15).
     let no_sources = citations.is_empty() && !retrieved;
     if no_sources
-        && RE_RESEARCH_WORDING.is_match(&repaired)
+        && RE_RESEARCH_WORDING.is_match(&prose_view(&segs))
         && !repaired.starts_with(SERVER_CHECK_LINE)
     {
         return format!("{SERVER_CHECK_LINE}\n{repaired}");
@@ -157,43 +170,251 @@ pub fn audit_research_answer(text: &str, citations: &HashSet<String>, retrieved:
 
 /* ── segmentation: fenced blocks and inline code are byte-protected ───── */
 
-fn audit_prose(text: &str, ids: &HashSet<String>) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    segments(text, 0, ids, &mut parts);
-    parts.concat()
+fn audit_prose(segs: &[Segment], ids: &HashSet<String>) -> String {
+    segs.iter()
+        .map(|seg| {
+            if seg.verbatim {
+                seg.text.clone()
+            } else {
+                audit_sentences(&seg.text, ids)
+            }
+        })
+        .collect::<String>()
 }
 
-fn segments(s: &str, depth: u8, ids: &HashSet<String>, parts: &mut Vec<String>) {
-    if s.is_empty() {
-        return;
+/* F15 (2026-11-15 brief): MARKDOWN-AWARE segmentation, byte-equivalent to TS
+ * `scanMarkdown` in lib/chat/answer-release.ts (read the long law comment
+ * THERE; this comment stays ASCII so the two files cannot drift by encoding).
+ * Structural rules only -- never a phrase, token or example list:
+ *   fenced code / inline code / indented code / markdown table rows are
+ *   VERBATIM, everything else is prose audited sentence by sentence.
+ * Reconstruction law: concatenating every segment reproduces the input bytes.
+ * The shared matrix pins both sides (`segments` section: verbatim-bytes
+ * concatenation per fixture), so a drift in either language goes red. */
+
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+struct Segment {
+    text: String,
+    verbatim: bool,
+}
+
+struct FenceRun {
+    ch: char,
+    len: usize,
+    indent: usize,
+}
+
+fn fence_run(line: &str) -> Option<FenceRun> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() && i < 4 && (chars[i] == ' ' || chars[i] == '\t') {
+        i += 1;
     }
-    if depth == 0 {
-        if let Some(at) = s.find("```") {
-            segments(&s[..at], 1, ids, parts);
-            let end = match s[at + 3..].find("```") {
-                Some(close) => at + 3 + close + 3,
-                None => s.len(),
-            };
-            parts.push(s[at..end].to_string()); // fence: verbatim
-            segments(&s[end..], 0, ids, parts);
-            return;
+    if i >= chars.len() {
+        return None;
+    }
+    let ch = chars[i];
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    let mut len = 0usize;
+    while i + len < chars.len() && chars[i + len] == ch {
+        len += 1;
+    }
+    if len < 3 {
+        return None;
+    }
+    Some(FenceRun {
+        ch,
+        len,
+        indent: i,
+    })
+}
+
+fn fence_closes(line: &str, open_ch: char, open_len: usize) -> bool {
+    match fence_run(line) {
+        None => false,
+        Some(run) => {
+            if run.ch != open_ch || run.len < open_len {
+                return false;
+            }
+            let chars: Vec<char> = line.chars().collect();
+            let mut end = run.indent + run.len;
+            while end < chars.len() && (chars[end] == ' ' || chars[end] == '\t') {
+                end += 1;
+            }
+            end == chars.len()
         }
     }
-    if depth <= 1 {
-        if let Some(at) = s.find('`') {
-            let close = s[at + 1..].find('`').map(|c| at + 1 + c);
-            let nl = s[at + 1..].find('\n').map(|n| at + 1 + n);
-            if let Some(close) = close {
-                if nl.map_or(true, |n| close < n) {
-                    segments(&s[..at], 2, ids, parts);
-                    parts.push(s[at..=close].to_string()); // inline code: verbatim
-                    segments(&s[close + 1..], 1, ids, parts);
-                    return;
+}
+
+fn indented_code(line: &str) -> bool {
+    line.starts_with("    ") || line.starts_with('\t')
+}
+
+fn table_row(line: &str) -> bool {
+    let t = line.trim();
+    if t.starts_with('|') {
+        return true;
+    }
+    t.matches('|').count() >= 2
+}
+
+/// Split one physical line into prose and inline-code segments (a backtick run
+/// of length N closes only on another run of EXACTLY N).
+fn split_inline_code(line: &str) -> Vec<Segment> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out: Vec<Segment> = Vec::new();
+    let mut i = 0usize;
+    let mut prose_start = 0usize;
+    while i < chars.len() {
+        if chars[i] != '`' {
+            i += 1;
+            continue;
+        }
+        let mut n = 0usize;
+        while i + n < chars.len() && chars[i + n] == '`' {
+            n += 1;
+        }
+        let mut j = i + n;
+        let mut close: Option<usize> = None;
+        while j < chars.len() {
+            if chars[j] == '`' {
+                let mut m = 0usize;
+                while j + m < chars.len() && chars[j + m] == '`' {
+                    m += 1;
                 }
+                if m == n {
+                    close = Some(j);
+                    break;
+                }
+                j += m;
+            } else {
+                j += 1;
             }
         }
+        let close = match close {
+            None => {
+                i += n; // unclosed run: literal backticks, still prose
+                continue;
+            }
+            Some(c) => c,
+        };
+        if prose_start < i {
+            out.push(Segment {
+                text: chars[prose_start..i].iter().collect(),
+                verbatim: false,
+            });
+        }
+        out.push(Segment {
+            text: chars[i..close + n].iter().collect(),
+            verbatim: true,
+        });
+        i = close + n;
+        prose_start = i;
     }
-    parts.push(audit_sentences(s, ids));
+    if prose_start < chars.len() {
+        out.push(Segment {
+            text: chars[prose_start..].iter().collect(),
+            verbatim: false,
+        });
+    }
+    out
+}
+
+/// The single segmentation truth for BOTH the release audit and diagnosis.
+fn scan_markdown(text: &str) -> Vec<Segment> {
+    let mut out: Vec<Segment> = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    let mut prev_blank = true; // start of the answer is a block boundary
+    let mut prev_code = false;
+
+    let mut lines: Vec<(String, String)> = Vec::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        if ch == '\n' {
+            lines.push((std::mem::take(&mut cur), "\n".to_string()));
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        lines.push((cur, String::new()));
+    }
+
+    for (content, nl) in lines {
+        let whole = format!("{content}{nl}");
+        if let Some((ch, len)) = fence {
+            out.push(Segment {
+                text: whole,
+                verbatim: true,
+            });
+            if fence_closes(&content, ch, len) {
+                fence = None;
+            }
+            prev_blank = false;
+            continue;
+        }
+        if let Some(run) = fence_run(&content) {
+            fence = Some((run.ch, run.len));
+            out.push(Segment {
+                text: whole,
+                verbatim: true,
+            });
+            prev_blank = false;
+            continue;
+        }
+        if content.trim().is_empty() {
+            out.push(Segment {
+                text: whole,
+                verbatim: false,
+            });
+            prev_blank = true;
+            continue;
+        }
+        if indented_code(&content) && (prev_blank || prev_code) {
+            out.push(Segment {
+                text: whole,
+                verbatim: true,
+            });
+            prev_code = true;
+            prev_blank = false;
+            continue;
+        }
+        prev_code = false;
+        if table_row(&content) {
+            out.push(Segment {
+                text: whole,
+                verbatim: true,
+            });
+            prev_blank = false;
+            continue;
+        }
+        out.extend(split_inline_code(&content));
+        if !nl.is_empty() {
+            out.push(Segment {
+                text: nl.clone(),
+                verbatim: false,
+            });
+        }
+        prev_blank = false;
+    }
+    out
+}
+
+/// What the model actually CLAIMED: every verbatim block collapses to a line
+/// boundary, so a claim is never assembled ACROSS code or table data.
+fn prose_view(segs: &[Segment]) -> String {
+    segs.iter()
+        .map(|seg| {
+            if seg.verbatim {
+                "\n".to_string()
+            } else {
+                seg.text.clone()
+            }
+        })
+        .collect::<Vec<String>>()
+        .concat()
 }
 
 /// Split prose into lines, then sentences; audit each sentence. Newlines are
@@ -249,9 +470,9 @@ fn split_sentences(s: &str) -> Vec<String> {
 /// resolves to a minted source is left byte-intact (never removed, however
 /// the sentence reads); a marker that resolves to NOTHING is a broken
 /// reference and its bytes are stripped. Nothing else on the sentence
-/// changes — semantic support is the model's job via the diagnosis→
-/// feedback channel, and volatile-claim qualification is exactly the
-/// semantic patching the harness may not do.
+/// changes — semantic support is the model's job (the harness's diagnosis
+/// of it is log telemetry only), and volatile-claim qualification is
+/// exactly the semantic patching the harness may not do.
 fn audit_sentence(sentence: &str, ids: &HashSet<String>) -> String {
     if sentence.is_empty() || !sentence.chars().any(|c| !c.is_whitespace()) {
         return sentence.to_string();
@@ -279,18 +500,15 @@ fn audit_sentence(sentence: &str, ids: &HashSet<String>) -> String {
     out
 }
 
-/* ══ MHR-D: non-destructive diagnosis (same detectors, report-only) ════
- * ⇔ TS `diagnoseResearchAnswer / answerFeedbackNeeded / buildAnswerFeedback`
- * in lib/chat/answer-release.ts. The loop may not "repair" the model's
- * words into semantic correctness — that is the model's job. The harness
- * reports the ACTUAL server state truthfully and ONCE (fabricated markers,
- * sentences resolving to no minted source — quoted VERBATIM, research
- * wording without retrieval), holds the diagnosed-bad answer back, and
- * injects ONE byte-locked feedback message into the EXISTING tool loop;
- * the model decides the next action (retrieve / re-attach / state the gap).
- * Rewrites nothing; since MHR-F (WS26) the release audit enforces CITATION
- * INTEGRITY only, and this diagnosis→feedback channel is the SOLE route
- * for semantic support.
+/* ══ Answer diagnosis (MHR-D; telemetry-only since 2026-11-13) ════════
+ * The loop may not "repair" the model's words into semantic correctness —
+ * that is the model's job. The harness's job is to OBSERVE the ACTUAL
+ * server state truthfully: which markers don't resolve, which sentences
+ * resolve to NO minted source, whether "research" wording is backed by
+ * retrieval at all. The diagnosis rides the SERVER LOG ONLY (the loop
+ * emits tracing::warn!) — never a model-facing message, never the user's
+ * history, titles or exports.
+ * ⇔ TS diagnoseResearchAnswer / answerIssues in lib/chat/answer-release.ts.
  */
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
@@ -319,15 +537,23 @@ pub fn diagnose_research_answer(text: &str, ids: &HashSet<String>, retrieved: bo
         if marker_ids.is_empty() && !sentence.bytes().any(|b| b.is_ascii_digit()) {
             continue;
         }
-        // stillValid law identical to the audit: one resolvable marker means
-        // the sentence IS sourced — dangling extras ride under `unresolved`.
+        // CITATION IDENTITY law (re-commented 2026-11-13): a resolvable
+        // [S#] proves the REFERENCE resolves — NOT that its passage
+        // SUPPORTS the sentence. A sentence with at least one resolving
+        // marker is skipped because the harness owns no claim-evidence
+        // matcher: that is the documented identity-vs-support LIMITATION,
+        // not a support verdict. A dangling extra marker is still
+        // reported under `unresolved`.
         if marker_ids.iter().any(|id| ids.contains(id)) {
             continue;
         }
         let misattributed = marker_ids.iter().any(|id| !ids.contains(id));
         let digit = sentence.bytes().any(|b| b.is_ascii_digit());
         let volatile = digit && VOLATILE.iter().any(|re| re.is_match(&sentence));
-        if (misattributed || volatile) && !RE_UNVERIFIED.is_match(&sentence) {
+        // HEDGE law (2026-11-13): no hedge word — not even "unverified" —
+        // bypasses the report. The flag is log-only, so false positives
+        // decide nothing.
+        if misattributed || volatile {
             unsupported.push(sentence); // VERBATIM — report, never rewrite
         }
     }
@@ -338,7 +564,7 @@ pub fn diagnose_research_answer(text: &str, ids: &HashSet<String>, retrieved: bo
         unresolved,
         available,
         unsupported,
-        claims_research: ids.is_empty() && !retrieved && RE_RESEARCH_WORDING.is_match(text),
+        claims_research: ids.is_empty() && !retrieved && RE_RESEARCH_WORDING.is_match(&prose_view(&scan_markdown(text))),
     }
 }
 
@@ -346,40 +572,16 @@ pub fn diagnose_research_answer(text: &str, ids: &HashSet<String>, retrieved: bo
 /// contribute NOTHING — no markers, no sentences from code bytes. Only the
 /// prose units are COLLECTED (never rejoined — diagnosis rewrites nothing).
 fn diagnose_prose(text: &str) -> Vec<String> {
+    // Same segmentation law as the audit: fenced code, inline code,
+    // indented code and table rows contribute NOTHING -- no markers, no
+    // sentences from those bytes (F15).
     let mut out: Vec<String> = Vec::new();
-    diagnose_segments(text, 0, &mut out);
+    for seg in scan_markdown(text) {
+        if !seg.verbatim {
+            out.extend(sentences_of(&seg.text));
+        }
+    }
     out
-}
-
-fn diagnose_segments(s: &str, depth: u8, out: &mut Vec<String>) {
-    if s.is_empty() {
-        return;
-    }
-    if depth == 0 {
-        if let Some(at) = s.find("```") {
-            diagnose_segments(&s[..at], 1, out);
-            let end = match s[at + 3..].find("```") {
-                Some(close) => at + 3 + close + 3,
-                None => s.len(),
-            };
-            diagnose_segments(&s[end..], 0, out); // fence: invisible
-            return;
-        }
-    }
-    if depth <= 1 {
-        if let Some(at) = s.find('`') {
-            let close = s[at + 1..].find('`').map(|c| at + 1 + c);
-            let nl = s[at + 1..].find('\n').map(|n| at + 1 + n);
-            if let Some(close) = close {
-                if nl.map_or(true, |n| close < n) {
-                    diagnose_segments(&s[..at], 2, out);
-                    diagnose_segments(&s[close + 1..], 1, out); // inline code: invisible
-                    return;
-                }
-            }
-        }
-    }
-    out.extend(sentences_of(s));
 }
 
 /// Lines, then sentences (same splits as audit_sentences/split_sentences),
@@ -399,40 +601,6 @@ fn sentences_of(prose: &str) -> Vec<String> {
 
 pub fn answer_issues(d: &Diagnosis) -> bool {
     !d.unresolved.is_empty() || !d.unsupported.is_empty() || d.claims_research
-}
-
-/// ⇔ TS FEEDBACK_HEADER/FEEDBACK_FOOTER — the bytes live INSIDE the message
-/// the model reads; the matrix mhrD `feedback` fields pin the full render.
-const FEEDBACK_HEADER: &str = "[Harness feedback] Your answer text was held back and NOT released to the human. Actual server state this turn:";
-const FEEDBACK_FOOTER: &str = "Decide the next action yourself: run web_search/read_page to retrieve the missing facts, re-attach your claims to the minted [S#] source ids, or state plainly which requested facts could not be verified. Never repeat the held text unchanged.";
-
-pub fn build_answer_feedback(d: &Diagnosis) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    if !d.unresolved.is_empty() {
-        let marks: Vec<String> = d.unresolved.iter().map(|id| format!("[{id}]")).collect();
-        let avail = if d.available.is_empty() {
-            "none".to_string()
-        } else {
-            d.available.join(", ")
-        };
-        lines.push(format!(
-            "- Citation marker(s) {} do not exist. Sources minted this turn: {avail}.",
-            marks.join(", ")
-        ));
-    }
-    if !d.unsupported.is_empty() {
-        let quoted: Vec<String> = d.unsupported.iter().map(|s| format!("\"{s}\"")).collect();
-        lines.push(format!(
-            "- Unsupported claim sentence(s): {}",
-            quoted.join(", ")
-        ));
-    }
-    if d.claims_research {
-        lines.push(
-            "- The text claims web research, but no retrieval succeeded this turn.".to_string(),
-        );
-    }
-    format!("{FEEDBACK_HEADER}\n{}\n{FEEDBACK_FOOTER}", lines.join("\n"))
 }
 
 #[cfg(test)]
@@ -483,7 +651,7 @@ mod tests {
     #[test]
     fn matrix_is_present_and_the_server_check_line_is_byte_locked() {
         let (line, cases) = matrix();
-        assert!(cases.len() >= 15, "the matrix must stay non-trivial");
+        assert!(cases.len() >= 24, "the matrix must stay non-trivial");
         assert_eq!(SERVER_CHECK_LINE, line.as_str());
     }
 
@@ -520,6 +688,45 @@ mod tests {
         assert_eq!(out.matches(SERVER_CHECK_LINE).count(), 1);
     }
 
+    /* F15 (2026-11-15 brief): the segmentation lock. The SAME matrix section
+     * drives the TS suite (`__tests__/chat/answer-release.test.ts`), so the
+     * two `scan_markdown` / `scanMarkdown` implementations cannot drift:
+     *   1. RECONSTRUCTION - concatenating every segment reproduces the input.
+     *   2. VERBATIM BYTES - the verbatim-classified segments (fenced code,
+     *      inline code, indented code, table rows) concatenate to exactly the
+     *      hand-computed expected string in the fixture.
+     * Expectations are hand-derived markdown structure, never recorded output.
+     */
+    #[derive(serde::Deserialize)]
+    struct SegCase {
+        name: String,
+        text: String,
+        verbatim: String,
+    }
+
+    fn segment_cases() -> Vec<SegCase> {
+        let v: serde_json::Value =
+            serde_json::from_str(MATRIX_JSON).expect("matrix.json parses");
+        serde_json::from_value(v["segments"]["cases"].clone()).expect("matrix segments cases array")
+    }
+
+    #[test]
+    fn segmentation_reconstructs_input_and_pins_verbatim_bytes() {
+        let cases: Vec<SegCase> = segment_cases();
+        assert!(cases.len() >= 8, "the segmentation matrix must stay non-trivial");
+        for c in &cases {
+            let segs = scan_markdown(&c.text);
+            let joined: String = segs.iter().map(|s| s.text.as_str()).collect();
+            assert_eq!(joined, c.text, "reconstruction law on segment case: {}", c.name);
+            let verb: String = segs
+                .iter()
+                .filter(|s| s.verbatim)
+                .map(|s| s.text.as_str())
+                .collect();
+            assert_eq!(verb, c.verbatim, "verbatim bytes on segment case: {}", c.name);
+        }
+    }
+
     #[test]
     fn positive_control_a_fabricated_invalid_citation_cannot_pass() {
         let ids: HashSet<String> = ["S1".to_string()].into_iter().collect();
@@ -528,7 +735,8 @@ mod tests {
             "Boreal costs $99 [S1]."
         );
         // MHR-F: the broken REFERENCE is stripped (integrity); the words
-        // are never qualified (semantics is the model's job via feedback).
+        // are never qualified (semantics is the model's job; the harness
+        // only logs its diagnosis).
         assert_eq!(
             audit_research_answer("Boreal costs $99 [S9].", &ids, true),
             "Boreal costs $99."
@@ -543,10 +751,11 @@ mod tests {
         );
     }
 
-    /* ── MHR-D: the vendored mhrD diagnose cases ══════════════════════
+    /* ── The vendored `diagnose` cases (matrix v4) ════════════════════
      * Same matrix, same fictional entities — diagnosis byte-parity with
-     * TS `__tests__/chat/answer-release.test.ts`. Held-answer feedback is
-     * the model-facing contract: byte-exact or the promise is a lie.
+     * TS `__tests__/chat/answer-release.test.ts`. The diagnosis is
+     * telemetry: it reports SERVER state; it is never rendered to the
+     * human and never sent to the model (2026-11-13 feedback law).
      */
 
     struct MhrCase {
@@ -555,14 +764,13 @@ mod tests {
         citations: HashSet<String>,
         retrieved: bool,
         expected: Diagnosis,
-        feedback: String,
     }
 
     fn mhr_matrix() -> Vec<MhrCase> {
         let v: serde_json::Value = serde_json::from_str(MATRIX_JSON).expect("matrix.json parses");
-        v["mhrD"]["diagnoseCases"]
+        v["diagnose"]["cases"]
             .as_array()
-            .expect("mhrD.diagnoseCases array")
+            .expect("diagnose.cases array")
             .iter()
             .map(|c| MhrCase {
                 name: c["name"].as_str().unwrap_or("").to_string(),
@@ -576,7 +784,6 @@ mod tests {
                 retrieved: c["retrieved"].as_bool().unwrap(),
                 expected: serde_json::from_value(c["expected"].clone())
                     .expect("expected matches Diagnosis shape"),
-                feedback: c["feedback"].as_str().unwrap_or("").to_string(),
             })
             .collect()
     }
@@ -584,28 +791,14 @@ mod tests {
     #[test]
     fn the_mhrd_matrix_section_is_present() {
         let cases = mhr_matrix();
-        assert!(cases.len() >= 8, "mhrD must vend ≥8 diagnose cases");
+        assert!(cases.len() >= 13, "diagnose must vend ≥13 cases");
     }
 
     #[test]
     fn every_mhrd_case_diagnoses_identically_to_ts() {
         for c in &mhr_matrix() {
             let d = diagnose_research_answer(&c.text, &c.citations, c.retrieved);
-            assert_eq!(d, c.expected, "mhrD case: {}", c.name);
-            assert_eq!(
-                answer_issues(&d),
-                !c.feedback.is_empty(),
-                "feedback gate on case: {}",
-                c.name
-            );
-            if !c.feedback.is_empty() {
-                assert_eq!(
-                    build_answer_feedback(&d),
-                    c.feedback,
-                    "feedback bytes on case: {}",
-                    c.name
-                );
-            }
+            assert_eq!(d, c.expected, "diagnose case: {}", c.name);
         }
     }
 
@@ -613,7 +806,7 @@ mod tests {
     fn mhrd_diagnosis_is_non_destructive_a_clean_answer_stays_silent() {
         // The report quotes VERBATIM — never the retired "(unverified)"
         // rewrite (MHR-F) — and a clean fully-cited answer fires
-        // nothing at all (the feedback round must not haunt good turns).
+        // nothing at all (the warn line must not haunt good answers).
         let ids: HashSet<String> = ["S1".to_string()].into_iter().collect();
         let d = diagnose_research_answer("Boreal costs $99 [S9] per seat.", &ids, true);
         assert_eq!(
@@ -632,7 +825,8 @@ mod tests {
      * CITATION INTEGRITY only (a [S#] marker resolving to no minted source
      * is stripped; semantics are NEVER rewritten; a minted citation is
      * never removed), while the diagnosis reports the full semantic state
-     * byte-exactly through the mhrD feedback contract.
+     * byte-exactly as internal telemetry (the `diagnose` half of the
+     * matrix; the 2026-11-13 brief deleted the feedback contract).
      */
 
     struct FReleaseCase {
@@ -650,7 +844,6 @@ mod tests {
         retrieved: bool,
         expected_release: String,
         expected_diagnosis: Diagnosis,
-        feedback: String,
     }
 
     fn cited(c: &serde_json::Value) -> HashSet<String> {
@@ -664,9 +857,9 @@ mod tests {
 
     fn mhrf_release_matrix() -> Vec<FReleaseCase> {
         let v: serde_json::Value = serde_json::from_str(MATRIX_JSON).expect("matrix.json parses");
-        v["mhrF"]["releaseCases"]
+        v["separation"]["releaseCases"]
             .as_array()
-            .expect("mhrF.releaseCases array")
+            .expect("separation.releaseCases array")
             .iter()
             .map(|c| FReleaseCase {
                 name: c["name"].as_str().unwrap_or("").to_string(),
@@ -680,9 +873,9 @@ mod tests {
 
     fn mhrf_sep_matrix() -> Vec<FSepCase> {
         let v: serde_json::Value = serde_json::from_str(MATRIX_JSON).expect("matrix.json parses");
-        v["mhrF"]["separationCases"]
+        v["separation"]["separationCases"]
             .as_array()
-            .expect("mhrF.separationCases array")
+            .expect("separation.separationCases array")
             .iter()
             .map(|c| FSepCase {
                 name: c["name"].as_str().unwrap_or("").to_string(),
@@ -692,7 +885,6 @@ mod tests {
                 expected_release: c["expectedRelease"].as_str().unwrap().to_string(),
                 expected_diagnosis: serde_json::from_value(c["expectedDiagnosis"].clone())
                     .expect("expectedDiagnosis matches Diagnosis shape"),
-                feedback: c["feedback"].as_str().unwrap_or("").to_string(),
             })
             .collect()
     }
@@ -700,9 +892,9 @@ mod tests {
     #[test]
     fn the_mhrf_matrix_section_is_present() {
         let r = mhrf_release_matrix();
-        assert!(r.len() >= 5, "mhrF must vend ≥5 releaseCases");
+        assert!(r.len() >= 5, "separation must vend ≥5 releaseCases");
         let s = mhrf_sep_matrix();
-        assert!(s.len() >= 3, "mhrF must vend ≥3 separationCases");
+        assert!(s.len() >= 5, "separation must vend ≥5 separationCases");
     }
 
     #[test]
@@ -730,20 +922,6 @@ mod tests {
                 "mhrF separation diagnosis on case: {}",
                 c.name
             );
-            assert_eq!(
-                answer_issues(&d),
-                !c.feedback.is_empty(),
-                "feedback gate on mhrF case: {}",
-                c.name
-            );
-            if !c.feedback.is_empty() {
-                assert_eq!(
-                    build_answer_feedback(&d),
-                    c.feedback,
-                    "feedback bytes on mhrF case: {}",
-                    c.name
-                );
-            }
         }
     }
 

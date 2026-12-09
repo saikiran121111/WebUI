@@ -58,6 +58,9 @@ pub mod chat;
 pub mod conversations_routes;
 pub mod decision_routes;
 pub mod ipc;
+pub mod internal_completion;
+pub mod ml_bridge;
+pub mod ml_job;
 pub mod model_stats;
 pub mod persistence;
 pub mod settings_routes;
@@ -72,6 +75,16 @@ pub struct AppState {
     pub settings: Arc<SettingsStore>,
     pub slot: Arc<InferenceSlot>,
     pub turns: Arc<TurnCounter>,
+    /// Shared-endpoint admission (brief §3.1): the ONE capacity-1 permit
+    /// authority for upstream GENERATION requests. The slot above counts
+    /// logical turn LEASES (many turns may coexist); this gates actual
+    /// HTTP generations so at most one generation — headers through full
+    /// stream — is in flight against the shared endpoint at any instant.
+    /// Every upstream POST in this process acquires through it; TS-side
+    /// one-shot helpers route through `/api/ruke/internal/completion`
+    /// (internal_completion.rs) so the authority stays singular even
+    /// across the loopback bridge.
+    pub admission: Arc<ruke_core::admission::UpstreamAdmission>,
     /// Project root: the anchor for `skills/`, `.cskills/` and scenario
     /// JSON paths used by skill routing and the decision skill block.
     pub root: PathBuf,
@@ -110,6 +123,10 @@ pub struct AppState {
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/api/ruke/health", get(health))
+        // Capability-backend status (brief §9): what the Python supervisor
+        // really is doing — configured / unreachable / live with its declared
+        // per-capability statuses. Status only: no model runs behind this route.
+        .route("/api/ruke/ml-status", get(ml_bridge::status_get))
         // Part 4 (§25/26): the Rust chat core, live for isolated testing
         // only — the Next route at :3000 remains the user-facing one.
         .route("/api/chat", post(chat::chat_post))
@@ -162,6 +179,14 @@ pub fn build_router(state: AppState) -> Router {
         // routes no longer proxy to this server). Plain paths stay
         // Next-owned on this server (guard test below).
         .route("/api/ruke/decision", post(decision_routes::decision_post))
+        // Brief §3.1 (2026-11-15): the internal completion bridge — TS-
+        // owned helper generations (search gate plan, llm-json) ride the
+        // SAME capacity-1 upstream admission as chat, over the bridge-
+        // secret loopback hop. Non-streaming only; see the module header.
+        .route(
+            "/api/ruke/internal/completion",
+            post(internal_completion::completion_post),
+        )
         // Browser Use (Phase 2): the command RPC for the browser panel /
         // tool loop. Errors ride the wire contract with HTTP 200; only
         // auth failures use a status code (browser_routes.rs).
@@ -183,6 +208,16 @@ pub fn build_router(state: AppState) -> Router {
             "/api/ruke/browser/policy",
             get(browser_routes::policy_get).put(browser_routes::policy_put),
         )
+        // Capability jobs for the Python backend (media-timeline family):
+        // bridge-authed, path-allowlisted, typed-envelope errors. See
+        // ml_job.rs for why capability state never uses a status code.
+        .route("/api/ruke/ml/job", post(ml_job::job_post))
+        // The model-manager control plane (/api/ruke/ml/models) was REMOVED
+        // (final-decision addendum 2026-11-22): the Hugging Face search/picker/
+        // token/mirror/download surface is gone, provisioning of the pinned
+        // assets is automatic through the Python prepare path, and Parakeet +
+        // PaddleOCR/Tesseract are fixed engines. Supervisor parity: its
+        // /models plane answers 404.
         .with_state(state)
 }
 
@@ -195,6 +230,12 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
             // Liveness of the coordination primitives only — no settings
             // contents (may hold an API key), per Rule 17.
             "user_turn_active": state.slot.user_turn_active(),
+            // Resource-aware handoff (2026-11-17 amendment, section 5): is a
+            // heavyweight job holding the cross-process endpoint lease RIGHT NOW?
+            // This is monitoring only — the admission decision re-reads the file
+            // itself — and it is what lets an external acceptance runner verify
+            // the gate is live without needing the bridge secret.
+            "handoff_held": state.admission.handoff_held(),
         })),
     )
 }
@@ -233,6 +274,7 @@ mod tests {
             settings: Arc::new(SettingsStore::new(tmp.path().join("settings.json"))),
             slot: slot.clone(),
             turns: Arc::new(TurnCounter::new()),
+            admission: Arc::new(ruke_core::admission::UpstreamAdmission::new()),
             root: tmp.path().to_path_buf(),
             http: reqwest::Client::new(),
             attach_embedder: Arc::new(ruke_attach::UnavailableEmbedder),
@@ -262,7 +304,10 @@ mod tests {
     // other routes.)
     #[tokio::test]
     async fn browser_command_bad_envelope_answers_on_the_wire() {
-        std::env::set_var(crate::ipc::ENV_SECRET, "");
+        // The bridge secret is process-global: hold the test lock for the
+        // whole request so a parallel bridge test can neither see nor flip
+        // this write mid-handler (R05 isolation).
+        let _env = crate::ipc::test_guard::pin_bridge_secret("").await;
         let (s, _t) = state();
         let resp = build_router(s)
             .oneshot(
@@ -286,7 +331,7 @@ mod tests {
 
     #[tokio::test]
     async fn browser_command_unknown_kind_short_circuits_before_the_engine() {
-        std::env::set_var(crate::ipc::ENV_SECRET, "");
+        let _env = crate::ipc::test_guard::pin_bridge_secret("").await;
         let (s, _t) = state();
         let resp = build_router(s)
             .oneshot(
@@ -328,6 +373,10 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(v["ok"], json!(true));
         assert_eq!(v["user_turn_active"], json!(false));
+        // The lease gate is OFF in this test state, so "no live holder" is the
+        // honest answer; the live-holder refusal path is covered in
+        // ruke-core/src/admission.rs (a fresh heartbeat refuses admission).
+        assert_eq!(v["handoff_held"], json!(false));
         assert!(v.get("version").is_some());
         // Rule 17 sanity: the payload must never carry settings material.
         assert!(v.get("llm_api_key").is_none());

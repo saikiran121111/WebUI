@@ -1,7 +1,7 @@
 "use client";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, AlertCircle, WrapText, ListOrdered, ChevronDown, ChevronUp, Download } from "lucide-react";
-import { highlightCode } from "../../lib/render/highlight";
+import { highlightCode, type HighlightResult } from "../../lib/render/highlight";
 import { resolveLanguage } from "../../lib/render/languages";
 import { copyText } from "../../lib/render/clipboard";
 
@@ -12,11 +12,18 @@ import { copyText } from "../../lib/render/clipboard";
  * closed — that is why colors appeared only after generation finished).
  * Colors must land DURING generation, so highlighting is throttled, not
  * debounced: at most one Shiki pass per interval while tokens keep flowing,
- * plus one immediate pass when streaming ends.  400 ms ≈ 2.5 Shiki passes
- * per second worst-case, which keeps the rAF-batched stream cost flat.
+ * plus one immediate pass when streaming ends.  A pass's result is NEVER
+ * discarded just because a newer chunk arrived — chunks land faster than
+ * Shiki tokenizes, so throwing in-flight results away (the old per-effect
+ * `cancelled` flag) meant colors only ever painted during a quiet gap, i.e.
+ * after generation.  Results apply unless the block unmounted or a newer
+ * pass already painted.  Blocks past LONG_BLOCK_CHARS highlight at a relaxed
+ * cadence instead of staying plain, so long answers colorize mid-stream too
+ * without saturating the stream's frame budget.
  */
 const STREAM_HIGHLIGHT_INTERVAL_MS = 400;
-const MAX_STREAM_HIGHLIGHT_CHARS = 10_000;
+const LONG_BLOCK_INTERVAL_MS = 1_500;
+const LONG_BLOCK_CHARS = 10_000;
 const COLLAPSE_AFTER_LINES = 24;
 
 interface CodeBlockProps {
@@ -31,66 +38,73 @@ interface CodeBlockProps {
  * never the rendered HTML, so pasted output is character-for-character exact.
  */
 export default memo(function CodeBlock({ code, lang, streaming = false }: CodeBlockProps) {
+  const resolved = useMemo(() => resolveLanguage(lang), [lang]);
+  // Grammar-less blocks render as raw text forever — style them for reading
+  // comfort (.code-plain in code.css) and seed the wrap control ON so long
+  // lines never hide behind a horizontal scrollbar.
+  const isPlain = !resolved.loader;
   const [html, setHtml] = useState<string | null>(null);
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
   const [lineNumbers, setLineNumbers] = useState(false);
-  const [wrap, setWrap] = useState(false);
+  const [wrap, setWrap] = useState(isPlain);
   const [expanded, setExpanded] = useState(false);
   const statusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const resolved = useMemo(() => resolveLanguage(lang), [lang]);
   const lineCount = useMemo(() => code.split("\n").length, [code]);
   const collapsible = lineCount > COLLAPSE_AFTER_LINES;
 
-  // Throttle: while streaming, one Shiki pass per STREAM_HIGHLIGHT_INTERVAL_MS
-  // at most (new chunks inside the window piggyback on the scheduled pass).
-  // The final chunk (streaming = false) triggers an immediate highlight.
+  // Throttle: while streaming, one Shiki pass per interval at most and never
+  // two at once (backpressure keeps long blocks from piling passes up).  The
+  // final chunk (streaming = false) triggers an immediate, unthrottled pass.
   const lastHighlightAt = useRef(0);
   const highlightSeq = useRef(0);
   const appliedSeq = useRef(0);
+  const inFlight = useRef(false);
+  const mounted = useRef(true);
 
   useEffect(() => {
-    let cancelled = false;
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  useEffect(() => {
     if (!resolved.loader) {
       setHtml(null);
       return;
     }
-    // Very long blocks stay plain while streaming, then highlight once done.
-    if (streaming && code.length > MAX_STREAM_HIGHLIGHT_CHARS) {
-      setHtml(null);
-      return;
-    }
+    const apply = (seq: number, result: HighlightResult | null) => {
+      // A newer chunk must NOT cancel an in-flight pass — that was the bug
+      // that kept colors off until generation finished.  Only two things
+      // discard a result: unmount, or a newer pass that already painted.
+      if (!mounted.current || seq < appliedSeq.current) return;
+      appliedSeq.current = seq;
+      setHtml(result?.html ?? null);
+    };
     const run = () => {
-      if (cancelled) return;
+      if (inFlight.current) return; // backpressure: one pass at a time
+      inFlight.current = true;
       lastHighlightAt.current = Date.now();
       const seq = ++highlightSeq.current;
       void highlightCode(code, lang).then(result => {
-        if (!cancelled && seq >= appliedSeq.current) {
-          appliedSeq.current = seq;
-          setHtml(result?.html ?? null);
-        }
+        inFlight.current = false;
+        apply(seq, result);
       });
     };
     // While actively streaming: throttled — colors keep landing mid-stream.
     if (streaming) {
-      const wait = STREAM_HIGHLIGHT_INTERVAL_MS - (Date.now() - lastHighlightAt.current);
+      const interval = code.length > LONG_BLOCK_CHARS ? LONG_BLOCK_INTERVAL_MS : STREAM_HIGHLIGHT_INTERVAL_MS;
+      const wait = interval - (Date.now() - lastHighlightAt.current);
       if (wait <= 0) {
         run();
-        return () => { cancelled = true; };
+        return;
       }
       const timer = setTimeout(run, wait);
-      return () => { cancelled = true; clearTimeout(timer); };
+      return () => clearTimeout(timer);
     }
-    // Streaming just ended: highlight immediately with no debounce.
+    // Streaming just ended: final pass, immediate and unthrottled.
     lastHighlightAt.current = Date.now();
     const seq = ++highlightSeq.current;
-    void highlightCode(code, lang).then(result => {
-      if (!cancelled && seq >= appliedSeq.current) {
-        appliedSeq.current = seq;
-        setHtml(result?.html ?? null);
-      }
-    });
-    return () => { cancelled = true; };
+    void highlightCode(code, lang).then(result => apply(seq, result));
   }, [code, lang, resolved.loader, streaming]);
 
   useEffect(() => () => {
@@ -127,7 +141,11 @@ export default memo(function CodeBlock({ code, lang, streaming = false }: CodeBl
   ].filter(Boolean).join(" ");
 
   return (
-    <div className="code-block" data-testid="code-block" data-lang={resolved.label}>
+    <div
+      className={"code-block" + (isPlain ? " code-plain" : "")}
+      data-testid="code-block"
+      data-lang={resolved.label}
+    >
       <div className="code-block-header">
         <span className="code-block-lang">{resolved.label}</span>
         <div className="code-block-controls">

@@ -38,9 +38,14 @@ test.describe("settings + model stats through the Rust proxy", () => {
       // Nothing outside the ledger may appear on the wire (ledger-drift
       // would mean the Rust serializer diverged from the TS oracle).
       expect(
-        ["llm_api_url", "llm_api_key", "compact_thresholds"],
+        // Ledger mirrors the TS oracle (lib/settings/client.ts SettingsShape):
+        // ocr_engine landed with the OCR engines panel and was missing here.
+        ["llm_api_url", "llm_api_key", "compact_thresholds", "ocr_engine"],
         `unexpected settings key: ${key}`,
       ).toContain(key);
+    }
+    if (settings.ocr_engine !== undefined) {
+      expect(["paddle", "tesseract", ""], "ocr_engine value").toContain(settings.ocr_engine);
     }
     if (settings.llm_api_url !== undefined) {
       expect(typeof settings.llm_api_url).toBe("string");
@@ -65,8 +70,9 @@ test.describe("settings + model stats through the Rust proxy", () => {
     try {
       await page.goto(BASE + "/");
       // exact:true — loose getByLabel("Settings") also matches the inert
-      // "Voice settings" placeholder (strict-mode violation).
-      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      // "Voice settings" placeholder (strict-mode violation). Topbar gear
+      // removed 2026-12-09; the sidebar account gear is the entry point.
+      await page.getByTestId("sidebar").getByRole("button", { name: "Settings", exact: true }).click();
       await page.getByTestId("settings-tab-endpoint").click();
       const input = page.getByTestId("settings-endpoint-input");
       await expect(input).toBeVisible();
@@ -82,7 +88,8 @@ test.describe("settings + model stats through the Rust proxy", () => {
 
       // …and after a full reload the UI re-primes from the server.
       await page.reload();
-      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      // Sidebar account gear (topbar gear removed 2026-12-09).
+      await page.getByTestId("sidebar").getByRole("button", { name: "Settings", exact: true }).click();
       await page.getByTestId("settings-tab-endpoint").click();
       await expect(page.getByTestId("settings-endpoint-input")).toHaveValue(TEMP);
     } finally {

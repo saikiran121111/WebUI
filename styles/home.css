@@ -1,0 +1,86 @@
+/* ── Ruke true-home landing (V7 migration) ─────────────────────────── */
+
+/* V7 floats the landing as an absolute overlay (.new-chat-home,
+   inset:56px 0 0) and hides the chat stage + composer bar in the
+   home-open state (:1504). Ruke keeps the landing IN FLOW inside the
+   scrollable message area — same deviation law as the top bar — and the
+   page already renders no bottom composer bar while messages are empty,
+   so the home-open law holds without an overlay. Values below are the
+   V7 FINAL layer results (:1483–1485 as overridden by :1530–1535). */
+
+/* Center mark: 48px box, 43px stroke glyph, theme text (V7 :1483; the
+   beige #3b2d1f variant loses to the final layer's !important). */
+.home-center-mark {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  margin-bottom: 19px;
+  color: var(--theme-text);
+  opacity: .96;
+}
+.home-center-mark .ruke-logo-svg { width: 43px; height: 43px; }
+
+/* Greeting: V7's date eyebrow is display:none in the final layer, so it
+   is not rendered. Type = clamp(25px, 2.5vw, 32px) / 600 / -.03em /
+   1.25 (:1531); the text stays the real time-aware greeting. */
+.true-home-greeting { text-align: center; margin: 0 0 26px; }
+.true-home-greeting h1 {
+  margin: 0;
+  color: var(--theme-text);
+  font-size: clamp(25px, 2.5vw, 32px);
+  font-weight: 600;
+  letter-spacing: -.03em;
+  line-height: 1.25;
+}
+.true-home-greeting p {
+  margin: 9px 0 0;
+  color: var(--theme-muted);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+/* Meta row under the hero composer. V7 nests .true-home-meta inside the
+   composer shell; Ruke keeps it a sibling of ChatInput — same visual
+   position, no shell wrapper to unwrap. */
+.true-home-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 10px 2px 0;
+}
+.home-meta-pill {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 29px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--theme-muted);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.home-meta-pill:hover {
+  color: var(--theme-text-soft);
+  background: var(--theme-hover);
+}
+.home-meta-spacer { flex: 1; }
+.home-chevron .ui-icon { width: 13px; height: 13px; }
+
+/* ≤800: V7 centers the meta row and drops the spacer (:1490); the
+   in-flow wrapper keeps the page's px-4 (≈ V7's 18px). */
+@media (max-width: 800px) {
+  .home-meta-spacer { display: none; }
+  .true-home-meta { justify-content: center; }
+}
+/* ≤480: V7 :1491 — smaller headline and pills. */
+@media (max-width: 480px) {
+  .true-home-greeting h1 { font-size: 26px; }
+  .home-meta-pill { font-size: 11px; }
+}

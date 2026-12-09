@@ -38,6 +38,8 @@ export interface TokenMeterSnapshot {
   source: MeterSource;
   /** False when the model server's /props was unreachable. */
   backendOk: boolean;
+  /** The live model's alias (from /api/model-stats); null until read or offline. */
+  modelAlias: string | null;
 }
 
 /** The most recent REAL usage in the conversation (model-side numbers). */

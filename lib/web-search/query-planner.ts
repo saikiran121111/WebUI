@@ -28,9 +28,11 @@
  */
 import type { SearchPlan } from "./metasearch";
 import type { SearchGateContext, SearchDecision } from "./types";
+import { splitCoreWords } from "./normalization";
 import { metasearch, stripUrlPlans } from "./metasearch";
 import { tokenize } from "./reranker";
 import type { TaskScope } from "../decision/task-scope";
+import { systemLocale, systemRegionCC, explicitRegionCc } from "./local-context";
 
 type GateQuery = SearchDecision["queries"][number];
 
@@ -84,13 +86,46 @@ export function sourceClass(prompt: string): string | null {
 }
 
 /**
+ * §5h (2026-11-13 brief) LinkedIn operator hosts — "generic profile
+ * lookup must not force LinkedIn or India-specific hosts; explicit task
+ * region wins, locale is only a context hint."
+ *
+ * Region resolution: explicit unambiguous region mention in the prompt
+ * (explicitRegionCc — see the person-name-ambiguity law there) WINS over
+ * the machine-locale hint (systemRegionCC). LinkedIn maintains exactly
+ * ONE distinct regional subdomain — in.linkedin.com (India); every
+ * other cc.linkedin.com 301s to www, so generating a regional host for
+ * any other cc would emit a dead site: operator. Regional-first ordering
+ * is therefore keyed to the resolved region being India, which preserves
+ * the measured en-IN law ("`site:in.linkedin.com` surfaces the /in/
+ * permalink while `site:linkedin.com/in/` zero-hits on DDG/Bing") on
+ * en-IN machines byte-identically, and on any other machine the generic
+ * permalink form leads and no India-specific host is EVER emitted.
+ * Injectable locale/taskCc for deterministic tests; production call
+ * sites pass only the prompt.
+ */
+export function linkedinSearchHosts(
+  userPrompt: string,
+  locale: string = systemLocale(),
+  taskCc: string | null = explicitRegionCc(userPrompt),
+): [string, string] {
+  const cc = (taskCc ?? systemRegionCC(locale) ?? "").toUpperCase();
+  return cc === "IN"
+    ? ["in.linkedin.com", "linkedin.com/in/"]
+    : ["linkedin.com/in/", "linkedin.com"];
+}
+
+/**
  * Strong entities ONLY: the strict ENTITY_PATTERNS with NO loose
  * content-word fallback. The loose `tokenize()` words extractEntities
  * appends are fine for coverage SCORING but poisoned query CONSTRUCTION
  * (task-scope audit 2026-11-02, brief #4): sentence-initial "What"
  * became `site:what.com`-class queries, "price" became entities[0] →
  * `pricing "price"`, and quoting every generic content word produced
- * over-constrained zero-hit SERPs. Mirrors Rust `strong_entities`.
+ * over-constrained zero-hit SERPs. (Historical note: mirrored Rust
+ * `strong_entities` in the pre-rollback websearch crate; removed
+ * 2026-11-03. Re-verified 2026-11-13: no strong_entities counterpart
+ * in rust-backend — TS-only.)
  */
 function strongEntities(prompt: string): string[] {
   const out: string[] = [];
@@ -344,11 +379,11 @@ export function planQueries(
         // poisons the quoted anchor. Strip the lookup-trigger vocabulary
         // (whole words only); what survives IS the person's name. Vision
         // pre-pass hints still take precedence via mergeEntities ordering.
-        // Profiles are indexed on the REGIONAL subdomain (in.linkedin.com
-        // for our en-IN user base) — measured: `"name" site:linkedin.com/in/`
-        // returns zero hits on DDG/Bing while `"name" site:in.linkedin.com`
-        // surfaces the /in/ permalink. Both operator forms go out; the
-        // regional one first.
+        // Host forms come from linkedinSearchHosts() — §5h locale-scope
+        // law: the regional subdomain leads only when the RESOLVED region
+        // (explicit prompt mention ?? machine locale) is India, which
+        // keeps the measured en-IN law byte-identical on en-IN machines
+        // without forcing India hosts on everyone else.
         const nameSpan = userPrompt
           .replace(/https?:\/\/\S+/gi, " ")
           .replace(
@@ -364,12 +399,13 @@ export function planQueries(
             : strong.length >= 2
               ? `"${stripQuotes(strong[0])}" "${stripQuotes(strong[1])}"`
               : anchor;
-        opQuery = `${personAnchor} site:in.linkedin.com`;
+        const [primaryHost, secondaryHost] = linkedinSearchHosts(userPrompt);
+        opQuery = `${personAnchor} site:${primaryHost}`;
         opIntent = "general";
         domains = ["linkedin.com"];
         if (plans.length < 4) {
           plans.push({
-            query: `${personAnchor} site:linkedin.com/in/`,
+            query: `${personAnchor} site:${secondaryHost}`,
             intent: "general",
             preferredDomains: domains,
             origin: "targeted",
@@ -395,17 +431,33 @@ export function planQueries(
 
 /* ── coverage & gap evaluator ───────────────────────────────────────── */
 
+/**
+ * §5d (2026-11-13 brief): claim support is a TRI-STATE, never a boolean
+ * dressed up as a lexical score. "unknown" means the deterministic law
+ * did NOT adjudicate — it must be read as neither supported nor
+ * unsupported ("unknown support must remain explicit").
+ */
+export type SupportStatus = "supported" | "unsupported" | "unknown";
+
 export interface CoverageReport {
-  /** Fraction of query entities with at least one BM25 hit in the
-   * top passage set. 1.0 = full coverage, 0.0 = no entity matched. */
+  /** LEXICAL-COVERAGE axis — fraction of query entities with at least one
+   *  BM25 hit in the top passage set. 1.0 = full coverage, 0.0 = no
+   *  entity matched. Vocabulary overlap ONLY: it asserts nothing about
+   *  claim support (§5d separation — question-word echo scoring high is
+   *  the audited failure). */
   coverage: number;
   /** Entities that had zero matches in the retrieved passages. */
   missingEntities: string[];
-  /** True when a 2nd-hop gap search is warranted. */
+  /** DISPATCH axis: true when a 2nd-hop gap search is warranted. */
   needsGapSearch: boolean;
   /** The specific query to fire for the 2nd hop (null when coverage is
    *  already good). */
   gapQuery: string | null;
+  /** CLAIM-SUPPORT axis (§5d), kept apart from lexical coverage: the
+   *  verdict of the answer-support law on the retrieved passages. */
+  answerSupport: SupportStatus;
+  /** LIST-COMPLETENESS axis input: is this an enumerable answer-unit ask? */
+  enumerativeAsk: boolean;
 }
 
 /**
@@ -533,6 +585,8 @@ const GAP_STOPWORDS = new Set([
   "is", "are", "was", "were", "be", "been", "being", "the", "a", "an",
   "for", "of", "in", "on", "at", "to", "and", "or", "with", "about",
   "from", "tell", "me", "please", "give", "show", "list", "any", "all",
+  // §5e: short function words belong on the list, not on a length filter.
+  "it", "we",
 ]);
 
 function sourceOperator(cls: string | null): string {
@@ -547,6 +601,12 @@ export function evaluateCoverage(
 ): CoverageReport {
   const entities = extractEntities(userPrompt);
   const cls = sourceClass(userPrompt);
+  // §5d (2026-11-13 brief): the answer-support scan now runs for EVERY
+  // ask, not only enumerable ones — FINDING support is a fact about the
+  // evidence regardless of question shape (pure regex over the bounded
+  // top-passage set; no model, no unbounded buffer).
+  const enumerativeAsk = ENUMERATIVE_ASK_RE.test(userPrompt);
+  const supportFound = hasAnswerSupport(retrievedPassages, userPrompt);
   if (entities.length === 0) {
     // Actionability law (audit B): whenever recovery is warranted the
     // caller must get a dispatchable query — needsGapSearch and gapQuery
@@ -558,6 +618,10 @@ export function evaluateCoverage(
       missingEntities: [],
       needsGapSearch: sparse,
       gapQuery: sparse ? sourceOperator(cls) + userPrompt.trim() : null,
+      // Nothing was addressable to adjudicate against: the support axis
+      // can only be "supported" (law FOUND the signal) or "unknown".
+      answerSupport: supportFound ? "supported" : "unknown",
+      enumerativeAsk,
     };
   }
 
@@ -576,9 +640,24 @@ export function evaluateCoverage(
   // novel identifier-SHAPED token is not support either (audit item 9) —
   // support requires the token inside a predicate-bearing, un-hedged
   // sentence (identifier shape OR plain proper-name answer forms).
-  const answerGap =
-    ENUMERATIVE_ASK_RE.test(userPrompt) &&
-    !hasAnswerSupport(retrievedPassages, userPrompt);
+  const answerGap = enumerativeAsk && !supportFound;
+
+  // §5d (2026-11-13 brief): "unknown support must remain explicit". The
+  // law can CERTIFY support (a signal found) and, for an addressable
+  // enumerable ask, WITNESS its absence — but silence stays "unknown":
+  //   supported   — the answer-support law found the signal (any ask);
+  //   unsupported — enumerable ask whose entities the evidence DOES
+  //                 address (coverage > 0) yet the law found no support;
+  //   unknown     — NOT adjudicable: the evidence addresses none of the
+  //                 subject (coverage 0), or a non-enumerative ask with
+  //                 no signal — absence of the enumerative law's trigger
+  //                 is not absence of support, and absence of a signal
+  //                 on evidence about something else proves nothing.
+  const answerSupport: SupportStatus = supportFound
+    ? "supported"
+    : enumerativeAsk && coverage > 0
+      ? "unsupported"
+      : "unknown";
 
   const needsGapSearch =
     (coverage < 0.5 && missing.length > 0) ||
@@ -597,17 +676,25 @@ export function evaluateCoverage(
       // Every entity matched but the ANSWER unit is missing: derive the
       // recovery query from the user's own content words — never a
       // canned phrase list.
-      const words = userPrompt
-        .toLowerCase()
-        .replace(/[^a-z0-9\s]/g, " ")
-        .split(/\s+/)
-        .filter((w) => w.length > 2 && !GAP_STOPWORDS.has(w));
+      // §5e: shared Unicode-aware splitter (normalization.ts) — the old
+      // ASCII class dropped every non-Latin content word from the
+      // recovery query; the length filter now lives on the stop-list.
+      const words = splitCoreWords(userPrompt).filter(
+        (w) => !GAP_STOPWORDS.has(w),
+      );
       core = words.length > 0 ? words.join(" ") : userPrompt.trim();
     }
     gapQuery = sourceOperator(cls) + core;
   }
 
-  return { coverage, missingEntities: missing, needsGapSearch, gapQuery };
+  return {
+    coverage,
+    missingEntities: missing,
+    needsGapSearch,
+    gapQuery,
+    answerSupport,
+    enumerativeAsk,
+  };
 }
 
 /**

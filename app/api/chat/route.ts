@@ -11,7 +11,11 @@ import { beginUserTurn, endUserTurn } from "../../../lib/server/inference-busy";
 import { buildDecisionSkillBlock } from "../../../lib/decision/skill-loader";
 import { foldTaskScope, type TaskScope } from "../../../lib/decision/task-scope";
 import { buildAttachmentTurn, stripAttachmentRefs } from "../../../lib/server/attachindex/turn";
+import { makeRegionReader } from "../../../lib/server/attachindex/reread";
+import { makeFreshAsrReader } from "../../../lib/server/attachindex/audio-reread";
+import { makeFrameSeeker } from "../../../lib/server/attachindex/frame-seek";
 import { buildClockContext, sessionDateString } from "../../../lib/chat/clock-context";
+import { RESPONSE_POLICY } from "../../../lib/chat/response-policy";
 import {
   MODE_FENCE,
   MODE_SKILL,
@@ -26,36 +30,12 @@ import {
 // implementation serving the TS loop and the Rust transport alike).
 import { gateDisabledByEnv } from "../../../lib/web-search/search-gate";
 import { runWebToolLoop } from "../../../lib/chat/web-tool-loop";
-import { llmApiUrl, llmApiKey } from "../../../lib/server/settings";
+import { llmApiUrl } from "../../../lib/server/settings";
 import { rustEnabled, rustProxy } from "../../../lib/server/rustProxy";
+import { sharedUpstreamStream } from "../../../lib/server/upstream-bridge";
 import type { StageEvent } from "../../../lib/types";
 
 const log = childLogger("api/chat");
-
-const OPEN  = "<think>";
-const CLOSE = "</think>";
-
-function scrubThinkTags(text: string): string {
-  const parts: string[] = [];
-  let i = 0;
-  while (i < text.length) {
-    const open = text.indexOf(OPEN, i);
-    if (open === -1) { parts.push(text.slice(i)); break; }
-    parts.push(text.slice(i, open));
-    const close = text.indexOf(CLOSE, open + OPEN.length);
-    if (close === -1) break;  // unterminated — drop from open onwards
-    i = close + CLOSE.length;
-  }
-  return parts.join("");
-}
-
-function upstreamHeaders(): Record<string, string> {
-  return {
-    "Content-Type": "application/json",
-    Authorization: "Bearer " + llmApiKey(),
-    Accept: "text/event-stream",
-  };
-}
 
 /** Search-gate summary surfaced in the Research Trail card. */
 interface ResearchMeta {
@@ -102,7 +82,12 @@ function upstreamErrorResponse(status: number, errText: string): NextResponse {
   );
 }
 
-/** Stream the upstream SSE byte-for-byte through the think-tag scrubber. */
+/** Stream the upstream SSE byte-for-byte, untouched (2026-11-13 brief §2:
+ *  the per-chunk think-scrubber is removed — it decoded each chunk with a
+ *  fresh TextDecoder, mangled multi-byte code points at chunk boundaries,
+ *  and silently deleted everything after an unterminated `<think>`. The
+ *  client's `lib/stream/thinkTags.ts` splitter routes think text to the
+ *  reasoning channel from already-parsed fields instead). */
 function streamUpstream(
   upstream: Response,
   usedSkill: string | null,
@@ -114,11 +99,10 @@ function streamUpstream(
 ): Response {
   const started = Date.now();
   let chunks = 0;
-  const scrubber = new TransformStream({
+  const passthrough = new TransformStream({
     transform(chunk, controller) {
       chunks++;
-      const text = new TextDecoder().decode(chunk);
-      controller.enqueue(new TextEncoder().encode(scrubThinkTags(text)));
+      controller.enqueue(chunk);
     },
     flush() {
       // Main-model turn finished (or the pipe closed): one honest line per
@@ -133,10 +117,10 @@ function streamUpstream(
   // normal completion, upstream error, and client disconnect (the pipe
   // rejects when the Response cancels the readable side).
   upstream
-    .body!.pipeTo(scrubber.writable)
+    .body!.pipeTo(passthrough.writable)
     .catch(() => {})
     .finally(onSettled);
-  return new Response(scrubber.readable, {
+  return new Response(passthrough.readable, {
     status: 200,
     headers: streamHeaders(
       upstream.headers.get("Content-Type"),
@@ -177,7 +161,12 @@ async function forwardStream(
     // Playwright runs: an abandoned chart stream left the next real-model
     // test's two turns hanging with empty replies).
     log.info({ model, mode: decisionMode, url: llmApiUrl() }, "llm stream start");
-    const upstream = await fetch(llmApiUrl(), { method: "POST", headers: upstreamHeaders(), body, signal });
+    // Brief §3.1: the shared-endpoint door. This TS stream only runs when
+    // Next owns the chat pipeline (rustEnabled() routes this whole handler
+    // through rustProxy otherwise), so the process-local capacity-1 gate
+    // is the right authority here; the permit is released when the
+    // RESPONSE drains or the consumer cancels — never at headers arrival.
+    const upstream = await sharedUpstreamStream({ body, signal, label: "chat-stream" });
     if (!upstream.ok) {
       const errText = await upstream.text().catch(() => "");
       log.error({ model, status: upstream.status }, `llm upstream error: ${errText.slice(0, 200)}`);
@@ -202,6 +191,11 @@ async function forwardStream(
     // AbortError is the browser walking away mid-stream — expected, not a fault.
     if ((err as Error)?.name === "AbortError") {
       log.warn({ model }, "llm stream aborted by client");
+    } else if ((err as Error)?.name === "UpstreamBusyError") {
+      // Honest busy: the bounded local queue is saturated — never a
+      // silent pile-up behind the one-serve endpoint.
+      release();
+      return NextResponse.json({ error: (err as Error).message }, { status: 503 });
     } else {
       log.error({ model, err: (err as Error).message }, "llm server unreachable");
     }
@@ -255,7 +249,9 @@ async function forwardStreamInto(
   let chunks = 0;
   try {
     log.info({ model, mode: decisionMode, url: llmApiUrl() }, "llm stream start");
-    const upstream = await fetch(llmApiUrl(), { method: "POST", headers: upstreamHeaders(), body, signal });
+    // Brief §3.1: shared-endpoint door (see forwardStream for the same
+    // authority note); permit releases at full-response drain.
+    const upstream = await sharedUpstreamStream({ body, signal, label: "chat-progress-stream" });
     if (!upstream.ok) {
       const errText = await upstream.text().catch(() => "");
       log.error({ model, status: upstream.status }, `llm upstream error: ${errText.slice(0, 200)}`);
@@ -267,14 +263,14 @@ async function forwardStreamInto(
       ch.fail("No response body from model");
       return;
     }
-    // Same per-chunk think-tag scrubber as streamUpstream.
+    // RAW passthrough (same law as streamUpstream): no decode, no rewrite.
     const reader = upstream.body.getReader();
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       if (!value) continue;
       chunks++;
-      ch.raw(new TextEncoder().encode(scrubThinkTags(new TextDecoder().decode(value))));
+      ch.raw(value);
     }
     log.info(
       { model, mode: decisionMode, ms: Date.now() - started, sseChunks: chunks },
@@ -285,6 +281,8 @@ async function forwardStreamInto(
     if ((err as Error)?.name === "AbortError") {
       log.warn({ model }, "llm stream aborted by client");
       ch.close();
+    } else if ((err as Error)?.name === "UpstreamBusyError") {
+      ch.fail((err as Error).message);
     } else {
       const host = (() => { try { return new URL(llmApiUrl()).host; } catch { return "the configured port"; } })();
       log.error({ model, err: (err as Error).message }, "llm server unreachable");
@@ -512,7 +510,28 @@ async function runTurnPipeline(
   // lastUserIdx + 1 (the skill block above shifted it).
   try {
     if (hasAttachmentRefs) stage({ stage: "retrieval" });
-    const injected = await buildAttachmentTurn(payload.messages, lastUserIdx + 1, fullText, signal, opts.model);
+    const attTurnIdx = resolveTurnIndex(payload.messages, lastUserIdx);
+    // F07: the conversation id scopes the shown-evidence ledger, so another chat's
+    // "already shown" list can never demote evidence here.
+    const injected = await buildAttachmentTurn(
+      payload.messages,
+      attTurnIdx,
+      fullText,
+      signal,
+      opts.model,
+      opts.conversationId,
+      // F152: an explicit "look closer at <figure>" re-inspects ONLY that
+      // region and answers this same turn (attachindex/reread.ts).
+      makeRegionReader({ signal }),
+      // F153 item 3: a time-range question on audio the transcript never
+      // covered gets a bounded fresh decode of the original, durably
+      // (attachindex/audio-reread.ts).
+      makeFreshAsrReader({ signal }),
+      // F153 item 4: a time-range question on video whose saved keyframes do
+      // not reach the asked instant decodes that frame of the ORIGINAL on
+      // demand — pixels to this turn, durably (attachindex/frame-seek.ts).
+      makeFrameSeeker({ signal }),
+    );
     if (injected) log.info({ blocks: injected }, "attachment evidence injected (this turn only)");
     if (hasAttachmentRefs) {
       stage({ stage: "retrieval_done", done: injected ?? 0, total: injected ?? 0 });
@@ -565,11 +584,9 @@ async function runTurnPipeline(
   //    "what time is it?" refusal/web-search detour. Injected last among the
   //    system blocks so it sits immediately before the user turn.
   //    Rust twin: crates/ruke-server/src/chat/clock.rs (+ pipeline inject).
-  injectSystemBefore(
-    payload.messages,
-    lastUserIdx + 1,
-    buildClockContext({ now: turnInstant, browserTimezone: turnTimezone }),
-  );
+  const blockIdx = resolveTurnIndex(payload.messages, lastUserIdx);
+  injectSystemBefore(payload.messages, blockIdx, RESPONSE_POLICY);
+  injectSystemBefore(payload.messages, blockIdx + 1, buildClockContext({ now: turnInstant, browserTimezone: turnTimezone }));
 
   // One-line routing log: mode + deciding source + skill actually injected.
   log.info(

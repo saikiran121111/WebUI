@@ -1,0 +1,825 @@
+/* ── V7 sidebar + app shell ───────────────────────────────────────────
+ * Migration of the V7 final sidebar layer (prototype lines 1633–1663),
+ * the theme layer (320–376) and the beige refinement (652–680, 703–710,
+ * 1086–1092) onto Ruke's token system. Loaded via Sidebar.tsx
+ * (component-level import — established pattern: browser-panel.css,
+ * web-results.css). Tokens live in styles/tokens.css; the density rows
+ * (--sidebar-row 30/38) and the reduced-motion blanket already live there,
+ * so they are NOT repeated here. The rail-open layer is skipped (Ruke has
+ * no right rail) and the nested-folder rules are skipped (unused).
+ *
+ * Deviations from the prototype (full list in UI_MIGRATION_REPORT.md):
+ *  - chat-item uses :focus-within, not :focus-visible — the app's item is a
+ *    DIV containing a focusable button, so :focus-visible never matches it.
+ *  - #mobileMenu / backdrop breakpoints are 800px, matching the sidebar grid
+ *    breakpoint (isDesktopSidebar() === innerWidth > 800).
+ *  - RecentsFilterMenu flyouts open RIGHT of the row through a body portal
+ *    (.sidebar{overflow:hidden} would clip an in-DOM right-side flyout).
+ *  - folder-title renders the label only — the prototype's V6 layer hides the
+ *    trailing .line (display:none, line 1479) and the final layer never
+ *    re-shows it, so the line is not rendered.
+ *  - beige active chat-item resolves through var(--theme-active) (#b29469);
+ *    the prototype's hardcoded #ad9169 (lines 374–376) is a stale earlier value
+ *    beaten by the final layer's !important var() rule (line 1647).
+ *  - popovers/menus are opaque (var(--bg-surface)); the token migration made
+ *    --bg-surface opaque, so backdrop-filter would be a no-op.
+ *  - RecentsFilterMenu icons keep Tailwind sizes and do NOT carry .ui-icon,
+ *    so the .section-head .ui-icon{15px} bleed does not resize them.
+ */
+
+/* ── App grid shell ─────────────────────────────────────────────────── */
+
+.app {
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+  background: var(--theme-bg);
+  color: var(--theme-text);
+}
+
+.workspace {
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+  background: var(--theme-workspace);
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── Sidebar base ───────────────────────────────────────────────────── */
+
+.sidebar {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden !important;
+  background: var(--theme-sidebar);
+  border-right: 1px solid var(--theme-border);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* V6 sidebar font law (verbatim — carried from the prior migration). */
+.sidebar,
+.sidebar button,
+.sidebar input,
+.sidebar .label,
+.sidebar .grow {
+  font-family: var(--ruke-sidebar-font) !important;
+  letter-spacing: normal !important;
+  font-kerning: normal;
+  font-variant-ligatures: common-ligatures;
+}
+
+/* Baseline icon size for every lucide icon inside the sidebar (.ui-icon has
+   no size of its own — tokens.css). Specific rules below override per zone. */
+.sidebar .ui-icon { width: 17px; height: 17px; }
+
+/* ── Icon buttons ───────────────────────────────────────────────────── */
+
+.icon-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  color: var(--theme-muted);
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+.icon-btn:hover {
+  background: var(--theme-hover);
+  color: var(--theme-text);
+}
+
+/* Expand lives in the TopBar (outside .sidebar) — the selector is unscoped
+   there, exactly like the prototype's `.sidebar #sidebarCollapse,#sidebarExpand`. */
+.sidebar #sidebarCollapse,
+#sidebarExpand {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  border-radius: 6px;
+  color: var(--theme-muted);
+}
+
+/* Expand lives in the TopBar (outside .sidebar) — shown only when the desktop
+   sidebar is collapsed; the mobile drawer is toggled by #mobileMenu instead. */
+#sidebarExpand { display: none; }
+#sidebarExpand .ui-icon { width: 18px; height: 18px; }
+
+/* Mobile menu toggle lives in the TopBar; hidden on desktop. */
+#mobileMenu { display: none; }
+
+/* ── Side top: brand row + collapse ─────────────────────────────────── */
+
+.sidebar .side-top {
+  padding: 12px 10px 4px !important;
+  flex-shrink: 0;
+}
+.sidebar .brand-row {
+  margin: 0 3px 12px !important;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sidebar .brand {
+  font-size: 19px !important;
+  gap: 7px;
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: var(--theme-text);
+  flex: 1;
+  min-width: 0;
+}
+.sidebar .brand-mark {
+  width: 26px !important;
+  height: 26px !important;
+  color: var(--theme-text);
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+.sidebar .brand-mark .ruke-logo-svg {
+  width: 21px !important;
+  height: 24px !important;
+}
+
+/* ── New chat ───────────────────────────────────────────────────────── */
+
+.sidebar #newChatTop {
+  height: 34px !important;
+  font-size: var(--sidebar-type) !important;
+  gap: 10px !important;
+  padding: 0 9px !important;
+  margin: 0 0 6px !important;
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 6px !important;
+  justify-content: flex-start !important;
+  align-items: center;
+  font-weight: 500 !important;
+  box-shadow: none !important;
+  display: flex !important;
+  width: 100% !important;
+  color: var(--theme-text);
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease-out);
+}
+.sidebar #newChatTop:hover { background: var(--theme-hover) !important; }
+.sidebar #newChatTop .ui-icon { width: 18px; height: 18px; }
+
+/* ── Search ─────────────────────────────────────────────────────────── */
+
+.sidebar .search-wrap {
+  position: relative;
+  margin: 0 0 3px !important;
+}
+.sidebar .search {
+  height: 34px !important;
+  border-radius: 6px !important;
+  padding: 0 12px 0 32px !important;
+  font-size: calc(13px * var(--ui-scale, 1)) !important;
+  background: transparent !important;
+  border: 1px solid var(--theme-border) !important;
+  color: var(--theme-text);
+  width: 100%;
+  font-weight: 400;
+  outline: none;
+}
+.sidebar .search::placeholder { color: var(--theme-muted-2); }
+.sidebar .search:focus {
+  background: var(--theme-surface);
+  box-shadow: inset 0 0 0 1px var(--theme-border-strong);
+  border-color: var(--theme-border-strong);
+}
+.sidebar .search-wrap svg {
+  position: absolute;
+  top: 9px !important;
+  left: 10px !important;
+  width: 16px;
+  height: 16px;
+  color: var(--theme-muted);
+  pointer-events: none;
+}
+
+/* ── Nav ────────────────────────────────────────────────────────────── */
+
+.sidebar .nav {
+  padding: 2px 8px 3px !important;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex-shrink: 0;
+}
+.sidebar .nav-item {
+  font-size: var(--sidebar-type) !important;
+  height: 33px !important;
+  min-height: 0 !important;
+  padding: 0 10px !important;
+  gap: 10px !important;
+  border-radius: 6px !important;
+  margin: 0 !important;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  color: var(--theme-text-soft);
+  font-weight: 400;
+  text-align: left;
+  transition: background var(--t-fast) var(--ease-out);
+}
+.sidebar .nav-item:hover { background: var(--theme-hover) !important; }
+/* Inert in Ruke (no active nav item is passed) — kept for V7 fidelity. */
+.sidebar .nav-item.active {
+  background: transparent !important;
+  color: var(--theme-text-soft) !important;
+}
+.sidebar .nav-item > span:first-child {
+  width: 18px;
+  flex: 0 0 18px;
+  display: grid;
+  place-items: center;
+  color: var(--theme-muted);
+}
+.sidebar .nav-item .ui-icon { width: 18px; height: 18px; }
+.sidebar .nav-item .grow { flex: 1; min-width: 0; }
+
+/* ── Side rule ──────────────────────────────────────────────────────── */
+
+.sidebar .side-rule {
+  height: 0 !important;
+  margin: 5px 10px 0 !important;
+  opacity: 0.65;
+  background: var(--theme-border);
+  flex-shrink: 0;
+}
+
+/* ── Section head (Recents header) ──────────────────────────────────── */
+
+.sidebar .section-head {
+  min-height: 31px !important;
+  height: 31px !important;
+  padding: 2px 10px !important;
+  margin: 0 !important;
+  gap: 2px;
+  font-size: var(--sidebar-secondary-type) !important;
+  line-height: 1.3 !important;
+  font-weight: 600 !important;
+  color: var(--theme-muted);
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.sidebar .section-head .grow { flex: 1; }
+.sidebar .section-head .ui-icon { width: 15px; height: 15px; }
+.sidebar .section-head .sh-btn {
+  height: 24px;
+  min-width: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--theme-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+  font-size: var(--sidebar-secondary-type);
+  font-weight: 600;
+  line-height: 1;
+}
+.sidebar .section-head .sh-btn:hover {
+  background: var(--theme-hover);
+  color: var(--theme-text-soft);
+}
+.sidebar .section-head .sh-btn.text-btn { padding: 0 6px; }
+.sidebar .section-head .sh-btn.is-open { background: var(--theme-active); }
+.sidebar .section-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* ── Chat list ──────────────────────────────────────────────────────── */
+
+.sidebar .chat-list {
+  padding: 2px 7px 8px 7px !important;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+  min-height: 0;
+  flex: 1 1 0;
+}
+.sidebar .chat-list:hover,
+.sidebar .chat-list:focus-within,
+.sidebar .chat-list.is-scrolling {
+  scrollbar-color: color-mix(in srgb, var(--theme-muted) 38%, transparent) transparent;
+}
+.sidebar .chat-list::-webkit-scrollbar { width: 6px; height: 0; }
+.sidebar .chat-list::-webkit-scrollbar-track { background: transparent; }
+.sidebar .chat-list::-webkit-scrollbar-thumb {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 99px;
+  background-clip: content-box;
+}
+.sidebar .chat-list:hover::-webkit-scrollbar-thumb,
+.sidebar .chat-list:focus-within::-webkit-scrollbar-thumb,
+.sidebar .chat-list.is-scrolling::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--theme-muted) 38%, transparent);
+}
+
+/* ── Chat item ──────────────────────────────────────────────────────── */
+
+.sidebar .chat-item {
+  height: var(--sidebar-row) !important;
+  min-height: 0 !important;
+  font-size: var(--sidebar-type) !important;
+  font-weight: 400 !important;
+  line-height: 1.3 !important;
+  padding: 0 9px !important;
+  margin: 0 !important;
+  border-radius: 6px !important;
+  gap: 5px !important;
+  max-width: 100%;
+  color: var(--theme-text-soft);
+  border: 0;
+  background: transparent;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  position: relative;
+  text-align: left;
+  transition: background var(--t-fast) var(--ease-out);
+}
+/* hover BEFORE active/is-selected so the active fill wins the cascade. */
+.sidebar .chat-item:hover { background: var(--theme-hover); }
+.sidebar .chat-item.active {
+  background: var(--theme-active) !important;
+  color: var(--theme-text) !important;
+}
+.sidebar .chat-item.active .label { font-weight: 400 !important; }
+.sidebar .chat-item.is-selected {
+  background: var(--theme-hover);
+  color: var(--theme-text);
+}
+.sidebar .chat-item .label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: padding-right var(--t-fast) var(--ease-out);
+}
+.sidebar .chat-item.active:not(:hover):not(:focus-within) .label { padding-right: 0 !important; }
+.sidebar .chat-item:hover .label,
+.sidebar .chat-item:focus-within .label { padding-right: 22px !important; }
+
+/* More-actions trigger — hidden until hover/focus/menu-open (.is-open keeps an
+   open menu visible when the pointer leaves the row). */
+.sidebar .chat-item .more {
+  position: absolute;
+  right: 3px !important;
+  top: 50%;
+  /* NOT transform: translateY(-50%) — a transform creates a stacking context
+     that traps the open menu's z-50 inside .more, so later sibling rows
+     (position:relative, later in DOM) paint AND hit-test above the menu:
+     clicks landed on the wrong row and conversations-crud timed out
+     (diagnosed 2026-12-09). margin-top centers the 24px box instead. */
+  margin-top: -12px;
+  width: 24px;
+  height: 24px;
+  opacity: 0 !important;
+  pointer-events: none;
+  transition: opacity var(--t-fast) var(--ease-out);
+}
+.sidebar .chat-item:hover .more,
+.sidebar .chat-item:focus-within .more,
+.sidebar .chat-item .more.is-open {
+  opacity: 1 !important;
+  pointer-events: auto;
+}
+.sidebar .chat-item .more-btn {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  background: transparent;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  color: var(--theme-muted);
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+.sidebar .chat-item .more-btn:hover {
+  background: var(--theme-hover);
+  color: var(--theme-text-soft);
+}
+.sidebar .chat-item .more .ui-icon { width: 16px; height: 16px; }
+.sidebar .chat-item .pin-icon {
+  width: 12px;
+  height: 12px;
+  color: var(--theme-muted);
+  flex: none;
+}
+
+/* Item menu (popover) — V7 menu law (:144–146 base + :1487 final):
+   borderless panel-2 surface, r11, soft shadow, 36px rows at 13px.
+   Clipped by .chat-list overflow where the row sits near the list edge
+   (pre-existing behaviour, unchanged). User request 2026-12-09: align the
+   menu with how V7 shows menus. */
+.sidebar .item-menu {
+  position: absolute;
+  right: 0;
+  top: 24px;
+  z-index: 50;
+  min-width: 150px;
+  width: max-content;
+  max-width: 220px;
+  padding: 6px;
+  border-radius: 11px;
+  background: var(--theme-panel-2);
+  box-shadow: 0 12px 36px #0004;
+}
+.sidebar .item-menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
+  color: var(--theme-text-soft);
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+.sidebar .item-menu button:hover {
+  background: var(--theme-hover);
+  color: var(--theme-text);
+}
+.sidebar .item-menu .sep {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 0;
+}
+
+/* ── Select-mode checkbox ───────────────────────────────────────────── */
+
+.sidebar .select-checkbox {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  display: grid;
+  place-items: center;
+  transition: background var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out);
+}
+.sidebar .select-checkbox.is-checked {
+  background: var(--theme-text);
+  border-color: var(--theme-text);
+}
+.sidebar .select-checkbox .select-check {
+  width: 10px;
+  height: 10px;
+  color: var(--theme-bg);
+}
+
+/* ── Folder title (section label) ───────────────────────────────────── */
+
+.sidebar .folder-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--sidebar-secondary-type) !important;
+  font-weight: 600 !important;
+  padding: 13px 9px 5px !important;
+  margin: 0 !important;
+  line-height: 1.4 !important;
+  color: var(--theme-muted);
+}
+
+/* ── Archived disclosure ────────────────────────────────────────────── */
+
+.sidebar .archived-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 9px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font-size: var(--sidebar-secondary-type);
+  font-weight: 600;
+  color: var(--theme-muted);
+  border-radius: 6px;
+  text-align: left;
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+.sidebar .archived-toggle:hover {
+  background: var(--theme-hover);
+  color: var(--theme-text-soft);
+}
+.sidebar .archived-toggle .ui-icon { width: 13px; height: 13px; }
+.sidebar .archived-toggle .chev { transition: transform var(--t-fast) var(--ease-out); }
+.sidebar .archived-toggle .chev.is-open { transform: rotate(90deg); }
+
+/* ── Empty state / spacer / select strip ────────────────────────────── */
+
+.sidebar .chat-empty {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: var(--sidebar-secondary-type);
+  color: var(--theme-muted-2);
+}
+.sidebar .chat-spacer { flex: 1; min-height: 0; }
+
+.sidebar .select-strip {
+  display: flex;
+  align-items: center;
+  padding: 0 10px 2px;
+  min-height: 24px;
+  flex-shrink: 0;
+}
+/* Select-all button (Ruke-specific surface; V7 has no select strip). */
+.sidebar .select-strip .sh-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--theme-muted);
+  cursor: pointer;
+  font-size: var(--sidebar-secondary-type);
+  font-weight: 600;
+  line-height: 1;
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+.sidebar .select-strip .sh-btn:hover {
+  background: var(--theme-hover);
+  color: var(--theme-text-soft);
+}
+
+/* ── Profile row ────────────────────────────────────────────────────── */
+
+.sidebar .profile {
+  flex: 0 0 54px !important;
+  min-height: 54px !important;
+  height: 54px !important;
+  padding: 0 10px !important;
+  gap: 9px;
+  border-top: 1px solid var(--theme-border);
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.sidebar .profile .avatar {
+  width: 29px !important;
+  height: 29px !important;
+  flex: 0 0 29px;
+  border-radius: 50%;
+  background: var(--theme-surface);
+  color: var(--theme-muted);
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 600;
+}
+.sidebar .profile .grow { flex: 1; min-width: 0; }
+.sidebar .profile .profile-account {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease-out);
+}
+.sidebar .profile .profile-account:hover { background: var(--theme-hover); }
+.sidebar .profile .grow > div {
+  font-size: 13.5px !important;
+  font-weight: 550;
+  line-height: 1.3;
+  letter-spacing: 0;
+  color: var(--theme-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar .profile small {
+  font-size: 11px !important;
+  color: var(--theme-muted);
+}
+.sidebar .profile .icon-btn {
+  width: 30px !important;
+  height: 30px !important;
+  flex: 0 0 30px;
+  border-radius: 6px;
+}
+.sidebar .profile .icon-btn .ui-icon { width: 18px; height: 18px; }
+
+/* ── Resize handle (inside .sidebar, replaces the old fixed sibling) ── */
+
+#sidebarResize {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  z-index: 40;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+  background: transparent;
+}
+#sidebarResize::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 2px;
+  background: transparent;
+  transition: background 0.15s;
+}
+#sidebarResize:hover::after,
+#sidebarResize:focus-visible::after,
+.app.sidebar-resizing #sidebarResize::after {
+  background: var(--theme-muted);
+}
+
+.app.sidebar-resizing {
+  user-select: none;
+  cursor: col-resize;
+  transition: none !important;
+}
+.app.sidebar-resizing * { cursor: col-resize !important; }
+
+/* ── Mobile backdrop (drawer sits above it) ─────────────────────────── */
+
+.sidebar-backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--theme-overlay);
+  z-index: 60;
+}
+
+/* ── RecentsFilterMenu (rf-*) ───────────────────────────────────────── */
+
+.rf-root { position: relative; display: flex; }
+
+.rf-menu {
+  position: absolute;
+  right: 0;
+  top: 28px;
+  z-index: 50;
+  width: 192px;
+  padding: 4px 0;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+}
+.rf-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: var(--sidebar-secondary-type);
+  color: var(--theme-text-soft);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  text-align: left;
+  border-radius: 6px;
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+.rf-row:hover { background: var(--theme-hover); color: var(--theme-text); }
+.rf-row.is-active { background: var(--theme-active); color: var(--theme-text); }
+.rf-label { flex: 1; min-width: 0; }
+.rf-value {
+  margin-left: auto;
+  color: var(--theme-muted);
+  white-space: nowrap;
+}
+.rf-value.trunc {
+  max-width: 84px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rf-chev { width: 12px; height: 12px; flex: none; color: var(--theme-muted); }
+.rf-sep { height: 1px; background: var(--border); margin: 4px 0; }
+
+/* Flyout opens RIGHT of its row through a body portal (.sidebar
+   overflow:hidden clips an in-DOM right-side flyout); fixed at the row's
+   rect. Click-opened, so no hover bridge is needed across the edge. */
+.rf-flyout {
+  position: fixed;
+  z-index: 90;
+  width: 160px;
+  padding: 4px 0;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+}
+.rf-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: var(--sidebar-secondary-type);
+  color: var(--theme-text-soft);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  text-align: left;
+  border-radius: 6px;
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+.rf-option:hover { background: var(--theme-hover); color: var(--theme-text); }
+.rf-option.is-selected { color: var(--theme-text); }
+.rf-check {
+  width: 12px;
+  display: flex;
+  justify-content: center;
+  flex: none;
+}
+
+/* ── Desktop grid (≥801px) ──────────────────────────────────────────── */
+
+@media (min-width: 801px) {
+  .app {
+    --sidebar-effective: min(var(--sidebar-width, 264px), calc(100vw - 420px));
+    grid-template-columns: var(--sidebar-effective) minmax(0, 1fr) !important;
+    transition: grid-template-columns 0.18s ease;
+  }
+  .app.sidebar-collapsed { --sidebar-effective: 0px; }
+  .app.sidebar-collapsed .sidebar {
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .app.sidebar-collapsed #sidebarExpand { display: grid; }
+  .app .sidebar {
+    transition: visibility 0.18s;
+    min-width: 0;
+  }
+  .app.sidebar-resizing .sidebar { transition: none; }
+  .sidebar-backdrop { display: none; }
+}
+
+/* ── Mobile drawer (≤800px) ─────────────────────────────────────────── */
+
+@media (max-width: 800px) {
+  #sidebarResize { display: none; }
+  #mobileMenu { display: grid; }
+  .sidebar {
+    display: none;
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: min(290px, 88vw) !important;
+    height: 100dvh;
+    z-index: 70;
+    box-shadow: 0 0 50px rgba(0, 0, 0, 0.47);
+  }
+  .sidebar.mobile-open { display: flex; }
+  .app.sidebar-collapsed .sidebar.mobile-open {
+    visibility: visible;
+    pointer-events: auto;
+  }
+}

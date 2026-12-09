@@ -54,7 +54,17 @@ export function stableJson(value: unknown): string {
 /**
  * Write a JSON fixture with inline metadata. FAILS (determinism violation)
  * if the file exists and the new bytes differ — the corpus is the contract.
+ *
+ * RE-RECORD SEAM (the only sanctioned way to change golden bytes): run the
+ * suite with RUKE_GOLDEN_UPDATE=1. The harness then rewrites the file and
+ * prints the first differing line so the change is reviewable. NEVER hand-edit
+ * a fixture, and NEVER re-record to make a failing assertion go green — a
+ * re-record is only legitimate when a deliberate, documented contract change
+ * moved the bytes (see the corpus docstring + rust-backend/fixtures/README.md
+ * for the change log).
  */
+const GOLDEN_UPDATE = process.env.RUKE_GOLDEN_UPDATE === "1";
+
 export function writeJsonFixture(rel: string, data: unknown, meta: FixtureMeta): void {
   const file = path.join(FIXTURES_DIR, rel);
   ensureDir(path.dirname(file));
@@ -66,6 +76,18 @@ export function writeJsonFixture(rel: string, data: unknown, meta: FixtureMeta):
       const b = bytes.split("\n");
       let at = 0;
       while (at < Math.max(a.length, b.length) && a[at] === b[at]) at++;
+      if (GOLDEN_UPDATE) {
+        let diffs = 0;
+        for (let i = 0; i < Math.max(a.length, b.length); i++) {
+          if (a[i] !== b[i]) diffs++;
+        }
+        console.log(
+          `[golden-update] re-recorded ${rel}: ${diffs} line(s) changed, ` +
+          `first at line ${at + 1}`,
+        );
+        fs.writeFileSync(file, bytes, "utf8");
+        return;
+      }
       throw new Error(
         `Fixture drift detected in ${rel} (first difference at line ${at + 1}):\n` +
         `  existing: ${JSON.stringify(a[at] ?? "")}\n  recorded: ${JSON.stringify(b[at] ?? "")}`,
@@ -362,21 +384,9 @@ export function bytesRecord(bytes: Uint8Array): { bytes: number; utf8Lossy: stri
   return rec;
 }
 
-/** TS reference copy of the route's CURRENT (buggy) per-chunk scrubber — used
- *  ONLY to compute the expected-Rust "atomic model" for approved-deviation
- *  vectors. Production behavior stays the oracle; this file never runs it. */
-export function thinkScrubAtomicModel(fullText: string): string {
-  const OPEN = "<think>";
-  const CLOSE = "</think>";
-  const parts: string[] = [];
-  let i = 0;
-  while (i < fullText.length) {
-    const open = fullText.indexOf(OPEN, i);
-    if (open === -1) { parts.push(fullText.slice(i)); break; }
-    parts.push(fullText.slice(i, open));
-    const close = fullText.indexOf(CLOSE, open + OPEN.length);
-    if (close === -1) break; // unterminated — drop from open onwards (intended semantic)
-    i = close + CLOSE.length;
-  }
-  return parts.join("");
-}
+// NOTE: the pre-2026-11-13 `thinkScrubAtomicModel` helper (a TS mirror of the
+// route's buggy per-chunk scrubber, used only for the old approved-deviation
+// matrices) was removed together with that scrubber — brief §2 makes the
+// transport RAW and routing FIELD-level, so there is no byte-scrub oracle to
+// mirror anymore. The splitter oracle is the production `lib/stream/thinkTags.ts`
+// itself (fixture 02 in sse-vectors.test.ts feeds it real pieces).

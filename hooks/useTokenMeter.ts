@@ -42,6 +42,7 @@ const RATE_EMA_ALPHA = 0.35;
 export function useTokenMeter({ status, messages }: { status: string; messages: Message[] }): TokenMeterSnapshot {
   const [maxContext, setMaxContext] = useState<number | null>(null);
   const [backendOk, setBackendOk] = useState(false);
+  const [modelAlias, setModelAlias] = useState<string | null>(null);
   const [live, setLive] = useState<LiveState | null>(null);
 
   const messagesRef = useRef(messages);
@@ -58,6 +59,7 @@ export function useTokenMeter({ status, messages }: { status: string; messages: 
         if (cancelled) return;
         setBackendOk(json?.ok === true);
         if (json?.ok && typeof json.n_ctx === "number") setMaxContext(json.n_ctx);
+        if (typeof json?.model_alias === "string") setModelAlias(json.model_alias);
       } catch {
         if (!cancelled) setBackendOk(false);
       }
@@ -135,6 +137,7 @@ export function useTokenMeter({ status, messages }: { status: string; messages: 
         speedTps: live.tps,
         source: live.promptTokens != null ? "measured" : "estimate",
         backendOk,
+        modelAlias,
       };
     }
 
@@ -147,10 +150,11 @@ export function useTokenMeter({ status, messages }: { status: string; messages: 
         speedTps: real.tps ?? smoothedTpsRef.current,
         source: real.tps != null ? "exact" : "measured",
         backendOk,
+        modelAlias,
       };
     }
     if (messages.length === 0) {
-      return { maxContext, contextUsed: 0, speedTps: null, source: "exact", backendOk };
+      return { maxContext, contextUsed: 0, speedTps: null, source: "exact", backendOk, modelAlias };
     }
     return {
       maxContext,
@@ -158,6 +162,7 @@ export function useTokenMeter({ status, messages }: { status: string; messages: 
       speedTps: smoothedTpsRef.current,
       source: "estimate",
       backendOk,
+      modelAlias,
     };
-  }, [status, live, messages, maxContext, backendOk]);
+  }, [status, live, messages, maxContext, backendOk, modelAlias]);
 }

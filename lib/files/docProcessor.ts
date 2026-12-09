@@ -1,17 +1,21 @@
 import type { Attachment } from "../types";
 import {
   classifyFile,
+  fileExtension,
   TEXT_CHAR_LIMIT,
   type FileCategory,
 } from "./extensions";
 import { decodeText } from "./encoding";
+import { annotateCsvRecords } from "./csv-records";
 
 /**
  * Client half of the attachment pipeline.
  *
  * Plain text and browser-decodable images are read right here in the browser;
  * everything else is posted to /api/files/extract, where the extraction
- * tooling bundled in node_modules (ffmpeg, whisper, 7za, pdf.js) does the work.
+ * tooling bundled in node_modules (ffmpeg, 7za, pdf.js) does the work; audio
+ * and video transcription runs through the app's ML backend (the pinned
+ * Parakeet speech job).
  */
 
 /** Shape returned by /api/files/extract (mirrors ExtractResult). */
@@ -23,7 +27,12 @@ interface ExtractResponse {
   pages?: number;
   transcript?: string;
   dataUrl?: string;
-  frames?: { dataUrl: string; at: number }[];
+  /** F152: document frames carry their unit label + region id; video frames
+   *  keep `at` = seconds, document frames use the page/unit ordinal. */
+  frames?: { dataUrl: string; at: number; label?: string; region?: string }[];
+  /** F68: primary image's true pixel dimensions (source, not the delivery raster). */
+  width?: number;
+  height?: number;
   durationSec?: number;
   indexed?: boolean;
   chunkCount?: number;
@@ -35,6 +44,9 @@ interface ExtractResponse {
 
 /** Images are downscaled to this before being handed to the model. */
 const MAX_IMAGE_SIDE = 1280;
+
+/** Containers whose animation the canvas path cannot preserve (F78-B). */
+const ANIMATED_CONTAINERS = new Set(["gif", "webp", "apng", "avif"]);
 
 function kindFor(cat: FileCategory): Attachment["kind"] {
   if (cat === "image") return "image";
@@ -73,7 +85,7 @@ export function validateAttachment(file: File): Attachment {
  * transcript, or sampled frames — whatever the model can be shown.
  *
  * I15c: `signal` lets the caller cancel the read when its chip is removed —
- * the server-side extraction (ffmpeg/whisper) aborts WITH the request,
+ * the server-side extraction (ffmpeg and the speech job) aborts WITH the request,
  * instead of grinding to completion for a file the user already dropped.
  */
 export async function processAttachment(
@@ -94,7 +106,9 @@ export async function processAttachment(
         // turned into NUL garbage / mojibake with no warning. Decode by
         // content (BOM / heuristics / best-guess fallback) and label guesses.
         const dec = decodeText(new Uint8Array(await file.arrayBuffer()));
-        const capped = cap(dec.text);
+        // F63: tabular files get the SAME row labels the server path applies,
+        // so "row 50, column b" reads the same on both halves of the pipeline.
+        const capped = cap(annotateCsvRecords(dec.text, file.name));
         const note = dec.lossy
           ? `[encoding: this file is not valid UTF-8 — decoded as ${dec.encoding}, so some characters may be wrong]\n\n`
           : "";
@@ -106,18 +120,34 @@ export async function processAttachment(
         };
       }
 
-      case "image":
+      case "image": {
+        // F78-B: createImageBitmap decodes only the FIRST frame of an
+        // animated container — a 2-frame GIF that passed through the canvas
+        // path arrived with one frame and no announcement. Animated/
+        // multi-page-capable containers go straight to the server decoder
+        // (libvips), which decodes every page bounded, with page ids.
+        const ext = fileExtension(file.name);
+        if (ANIMATED_CONTAINERS.has(ext)) return await extractOnServer(file, att, signal);
         try {
           const { dataUrl, width, height, frames } = await encodeImage(file);
+          // F152: the canvas path keeps the pixels (direct image uploads are
+          // preserved), but the OCR DECISION is the server's single law: the
+          // same cheap region inspection runs on these bytes, and a
+          // screenshot's recovered label arrives with its engine + region.
+          // A photo pays zero engine calls and this call returns no text.
+          // A text-side failure NEVER fails an upload vision can answer.
+          const recovered = await serverImageText(file, att, signal);
           return {
             ...att, dataUrl, width, height,
             ...(frames?.length ? { frames } : {}),
+            ...(recovered ? { text: recovered } : {}),
             status: "ready",
           };
         } catch {
-          // Browser can't decode it (tif/heic/ico/…) — let ffmpeg try instead.
+          // Browser can't decode it (tif/heic/ico/…) — let the server decoder try.
           return await extractOnServer(file, att, signal);
         }
+      }
 
       default:
         return await extractOnServer(file, att, signal);
@@ -166,6 +196,12 @@ async function extractOnServer(
     transcript: data.transcript,
     dataUrl: data.dataUrl,
     frames: data.frames,
+    // F152 audit: the reader's coverage verdict rides the attachment — the
+    // upload used to drop it, so the model claimed completeness on a
+    // partially readable file. Persisted with the attachment (JSON passthrough).
+    coverageNote: data.coverageNote,
+    width: data.width,
+    height: data.height,
     durationSec: data.durationSec,
     // Knowledge-index markers: the full content lives on the server, and the
     // chat route retrieves passages per question from these.
@@ -175,6 +211,37 @@ async function extractOnServer(
     spine: data.spine,
     status: "ready",
   };
+}
+
+/**
+ * F152: run the server's region-decision law on a browser-decoded image and
+ * return ONLY the recovered text channel (the canvas dataUrl/width/height stay
+ * authoritative). The server-side inspection is cheap by design: a photo
+ * answers with no text (zero engine calls); a screenshot's label comes back
+ * with its engine and region id. Any failure degrades to no text — the upload
+ * keeps its pixels, which is what vision needs.
+ */
+async function serverImageText(
+  file: File,
+  att: Attachment,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  try {
+    const res = await fetch(
+      `/api/files/extract?name=${encodeURIComponent(file.name)}&att=${encodeURIComponent(att.id)}`,
+      {
+        method: "POST",
+        body: file,
+        headers: { "content-type": file.type || "application/octet-stream" },
+        ...(signal ? { signal } : {}),
+      },
+    );
+    if (!res.ok) return undefined;
+    const data = (await res.json().catch(() => null)) as ExtractResponse | null;
+    return data && !data.error ? data.text : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Encode one region of the bitmap: alpha flattened, long side capped, JPEG. */
@@ -236,7 +303,10 @@ async function encodeImage(
       }
       if (!frames.length) frames = undefined;
     }
-    return { ...overview, ...(frames ? { frames } : {}) };
+    // F68: report the SOURCE bitmap's pixel dimensions — the file's true
+    // size — never the downscaled overview raster (a 1080×19000 screenshot
+    // ships a 72×1280 overview but is not 72×1280).
+    return { dataUrl: overview.dataUrl, width: bitmap.width, height: bitmap.height, ...(frames ? { frames } : {}) };
   } finally {
     bitmap.close?.();
   }
