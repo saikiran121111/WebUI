@@ -41,35 +41,35 @@ export function EnginesSettingsView({ ocrEngine, migratedFrom, onOcrEngine, save
       {migratedFrom && (
         <div
           data-testid="engines-migrated-note"
-          className="flex items-start gap-1.5 rounded-lg bg-white/[0.06] border border-white/15 px-2 py-1.5"
+          className="flex items-start gap-1.5 rounded-lg bg-[color:var(--bg-hover)] border border-[color:var(--theme-border)] px-2 py-1.5"
         >
-          <Megaphone className="w-3 h-3 mt-0.5 text-white/60 shrink-0" />
-          <p className="text-[10px] leading-snug text-white/70">
-            Audio transcription switched from <span className="font-mono text-white/90">{migratedFrom}</span>{" "}
+          <Megaphone className="w-3 h-3 mt-0.5 text-[color:var(--theme-muted)] shrink-0" />
+          <p className="text-[10px] leading-snug text-[color:var(--theme-muted)]">
+            Audio transcription switched from <span className="font-mono text-[color:var(--theme-text)]">{migratedFrom}</span>{" "}
             to Parakeet — the release&apos;s one speech engine.
           </p>
         </div>
       )}
 
       <div>
-        <label className="flex items-center gap-1.5 text-[10px] text-white/35 uppercase tracking-wider mb-1">
+        <label className="flex items-center gap-1.5 text-[10px] text-[color:var(--theme-muted-2)] uppercase tracking-wider mb-1">
           <Mic className="w-3 h-3" />
           Speech (audio + video)
         </label>
         <div
           data-testid="engines-speech-fixed"
-          className="w-full px-2.5 py-1.5 rounded-lg bg-white/[0.05] border border-[rgba(255,255,255,0.1)] text-[11px] font-mono text-white/80"
+          className="w-full px-2.5 py-1.5 rounded-lg bg-[color:var(--bg-hover)] border border-[color:var(--theme-border)] text-[11px] font-mono text-[color:var(--theme-text-soft)]"
         >
           {FIXED_SPEECH_MODEL}
         </div>
-        <p className="mt-1 text-[10px] text-white/35 leading-snug">
+        <p className="mt-1 text-[10px] text-[color:var(--theme-muted-2)] leading-snug">
           The only transcription engine. Its model files are set up automatically on first use —
           no manager, no registry, nothing to install by hand.
         </p>
       </div>
 
       <div>
-        <label className="flex items-center gap-1.5 text-[10px] text-white/35 uppercase tracking-wider mb-1">
+        <label className="flex items-center gap-1.5 text-[10px] text-[color:var(--theme-muted-2)] uppercase tracking-wider mb-1">
           <ScanText className="w-3 h-3" />
           OCR engine
         </label>
@@ -83,15 +83,15 @@ export function EnginesSettingsView({ ocrEngine, migratedFrom, onOcrEngine, save
             className={cn(
               "w-full text-left px-2.5 py-1.5 rounded-lg border transition-colors duration-[120ms]",
               paddleChosen
-                ? "bg-white/[0.09] border-white/30 text-white/95"
-                : "bg-white/[0.03] border-[rgba(255,255,255,0.1)] text-white/55 hover:text-white/85",
+                ? "bg-[color:var(--bg-active)] border-[color:var(--theme-border-strong)] text-[color:var(--theme-text)]"
+                : "bg-[color:var(--bg-surface)] border-[color:var(--theme-border)] text-[color:var(--theme-muted)] hover:text-[color:var(--theme-text-soft)]",
             )}
           >
             <span className="flex items-center gap-1.5 text-[11px]">
-              {paddleChosen && <span className="w-1.5 h-1.5 rounded-full bg-white/80" />}
+              {paddleChosen && <span className="w-1.5 h-1.5 rounded-full bg-[color:var(--theme-text)]" />}
               PaddleOCR (recommended)
             </span>
-            <span className="block mt-0.5 text-[10px] text-white/35 leading-snug">
+            <span className="block mt-0.5 text-[10px] text-[color:var(--theme-muted-2)] leading-snug">
               Every page tries PaddleOCR first; a page it cannot read falls back to Tesseract automatically.
             </span>
           </button>
@@ -104,15 +104,15 @@ export function EnginesSettingsView({ ocrEngine, migratedFrom, onOcrEngine, save
             className={cn(
               "w-full text-left px-2.5 py-1.5 rounded-lg border transition-colors duration-[120ms]",
               !paddleChosen
-                ? "bg-white/[0.09] border-white/30 text-white/95"
-                : "bg-white/[0.03] border-[rgba(255,255,255,0.1)] text-white/55 hover:text-white/85",
+                ? "bg-[color:var(--bg-active)] border-[color:var(--theme-border-strong)] text-[color:var(--theme-text)]"
+                : "bg-[color:var(--bg-surface)] border-[color:var(--theme-border)] text-[color:var(--theme-muted)] hover:text-[color:var(--theme-text-soft)]",
             )}
           >
             <span className="flex items-center gap-1.5 text-[11px]">
-              {!paddleChosen && <span className="w-1.5 h-1.5 rounded-full bg-white/80" />}
+              {!paddleChosen && <span className="w-1.5 h-1.5 rounded-full bg-[color:var(--theme-text)]" />}
               Tesseract only
             </span>
-            <span className="block mt-0.5 text-[10px] text-white/35 leading-snug">
+            <span className="block mt-0.5 text-[10px] text-[color:var(--theme-muted-2)] leading-snug">
               Never loads PaddleOCR.
             </span>
           </button>

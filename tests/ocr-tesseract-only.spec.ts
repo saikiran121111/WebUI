@@ -135,7 +135,8 @@ function storeAttachmentText(fixtureName: string): string {
 
 async function openEnginesTab(page: Page): Promise<void> {
   await page.goto("/");
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  // Topbar gear removed 2026-12-09; the sidebar account gear is the entry.
+  await page.getByTestId("sidebar").getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByTestId("settings-tab-engines").click();
   await expect(page.getByTestId("engines-panel")).toBeVisible();
 }

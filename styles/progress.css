@@ -1,0 +1,31 @@
+/* ── RUKE turn-progress surfaces — V7 migration (2026-12-09) ───────────
+ * The chip keeps the user's WHITE deviation: progress-panel.spec pins the
+ * computed border rgba(255,255,255,0.55) + color rgb(255,255,255) ("no
+ * blue"), and the :root values below reproduce them EXACTLY on the dark
+ * themes (the beige fallback was removed with the light themes,
+ * 2026-12-09 — dark is the only theme). */
+:root {
+  --progress-chip-border: rgba(255, 255, 255, 0.55);
+  --progress-chip-text: #ffffff;
+  --progress-chip-bg: rgba(255, 255, 255, 0.04);
+  --progress-chip-bg-hover: rgba(255, 255, 255, 0.08);
+}
+
+/* Metrics = the old Tailwind set (h-7 px-2.5 rounded-lg text-[12.5px]
+   font-medium flex items-center gap-1.5 + 120ms color transition). */
+.progress-chip {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  border: 1px solid var(--progress-chip-border);
+  color: var(--progress-chip-text);
+  background: var(--progress-chip-bg);
+  cursor: pointer;
+  transition: background-color var(--t-fast) ease;
+}
+.progress-chip:hover { background: var(--progress-chip-bg-hover); }

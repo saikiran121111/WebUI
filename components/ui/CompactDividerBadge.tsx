@@ -27,12 +27,12 @@ export default memo(function CompactDividerBadge({ result, compacting, label }: 
         data-state="compacting"
         className="flex items-center gap-2 my-5"
       >
-        <div className="flex-1 h-px bg-[rgba(255,255,255,0.12)]" />
-        <span className="flex items-center gap-1.5 text-[11px] text-white/50 px-3">
-          <Loader2 className="w-3 h-3 animate-spin text-white/40" />
+        <div className="flex-1 h-px bg-[color:var(--theme-border)]" />
+        <span className="flex items-center gap-1.5 text-[11px] text-[color:var(--theme-muted)] px-3">
+          <Loader2 className="w-3 h-3 animate-spin text-[color:var(--theme-muted-2)]" />
           Compacting context…
         </span>
-        <div className="flex-1 h-px bg-[rgba(255,255,255,0.12)]" />
+        <div className="flex-1 h-px bg-[color:var(--theme-border)]" />
       </div>
     );
   }
@@ -51,20 +51,20 @@ export default memo(function CompactDividerBadge({ result, compacting, label }: 
         className="flex items-center gap-2 my-5"
         title={failed ? (result.error ?? result.label) : result.label}
       >
-        <div className="flex-1 h-px bg-[rgba(255,255,255,0.12)]" />
+        <div className="flex-1 h-px bg-[color:var(--theme-border)]" />
         <span
           className={`flex items-center gap-1.5 text-[11px] font-medium px-3 ${
-            failed ? "text-red-300/80" : "text-white/45"
+            failed ? "text-red-300/80" : "text-[color:var(--theme-muted-2)]"
           }`}
         >
           {failed ? (
             <AlertTriangle className="w-3 h-3" />
           ) : (
-            <GitMerge className="w-3 h-3 text-white/35" />
+            <GitMerge className="w-3 h-3 text-[color:var(--theme-muted-2)]" />
           )}
           {label ?? result.label}
         </span>
-        <div className="flex-1 h-px bg-[rgba(255,255,255,0.12)]" />
+        <div className="flex-1 h-px bg-[color:var(--theme-border)]" />
       </div>
     );
   }
@@ -77,12 +77,12 @@ export default memo(function CompactDividerBadge({ result, compacting, label }: 
       className="flex items-center gap-2 my-5"
       title={result.context}
     >
-      <div className="flex-1 h-px bg-[rgba(255,255,255,0.12)]" />
-      <span className="flex items-center gap-1.5 text-[11px] font-medium text-white/55 px-3">
-        <GitMerge className="w-3 h-3 text-white/45" />
+      <div className="flex-1 h-px bg-[color:var(--theme-border)]" />
+      <span className="flex items-center gap-1.5 text-[11px] font-medium text-[color:var(--theme-muted)] px-3">
+        <GitMerge className="w-3 h-3 text-[color:var(--theme-muted-2)]" />
         {text}
       </span>
-      <div className="flex-1 h-px bg-[rgba(255,255,255,0.12)]" />
+      <div className="flex-1 h-px bg-[color:var(--theme-border)]" />
     </div>
   );
 });

@@ -1,18 +1,22 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import dynamic from "next/dynamic";
 import { motion, AnimatePresence } from "framer-motion";
-import { ArrowDown, AlertCircle, RefreshCw, ChevronDown } from "lucide-react";
+import { ArrowDown, AlertCircle, RefreshCw } from "lucide-react";
 import ChatMessage from "../components/ChatMessage";
 import ChatInput, { EffortControl } from "../components/ChatInput";
 import SettingsMenu from "../components/SettingsMenu";
 import TopBar from "../components/TopBar";
 import ProgressChip from "../components/ProgressChip";
-import { USER_NAME } from "../lib/user";
+import { useProfileName } from "../lib/user";
 import Sidebar from "../components/ui/Sidebar";
+import RukeMark from "../components/ui/RukeMark";
+import { cn } from "../lib/utils";
+import { useSidebarResize } from "../hooks/useSidebarResize";
 import ConfirmDialog from "../components/ui/ConfirmDialog";
 import RecentsModal from "../components/ui/RecentsModal";
 import CompactDividerBadge from "../components/ui/CompactDividerBadge";
+import "../styles/home.css";
 
 // Browser Panel (Browser Use, Phase 3): lazy chunk, client-only — the
 // panel decides its own visibility from lib/browser-client/browserStore,
@@ -43,6 +47,9 @@ export default function HomePage() {
   const activeIdRef = useRef<string | null>(null);
   activeIdRef.current = activeId;
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  // V7 sidebar geometry (width / collapse / drag) — owned here so the .app
+  // grid shell and the sidebar share one source of truth (sidebar.css).
+  const resize = useSidebarResize();
   const [hasScrolledUp, setHasScrolledUp] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<{ id: string } | null>(null);
   const [confirmDeleteIds, setConfirmDeleteIds] = useState<string[] | null>(null);
@@ -51,7 +58,7 @@ export default function HomePage() {
   const messagesContainerRef = useRef<HTMLDivElement>(null);
 
   const {
-    messages, status, error, isThinking, reasoningContent,
+    messages, status, error,
     send, stop, retry, edit, load, clear, setEffort, effort,
     turnProgress, dismissProgress,
     compact, compactState, activeTokenCount,
@@ -217,7 +224,10 @@ export default function HomePage() {
       t instanceof Element && !!t.closest("[data-nested-scroll]");
     const onWheel = (e: WheelEvent) => {
       if (inNested(e.target)) return;
-      if (e.deltaY < 0) dispatchFollow({ type: "wheel_up" });
+      // Upward intent only counts when the scroller can actually move up: on
+      // a non-scrollable view (or parked at the top) a wheel-up moves nothing,
+      // so it must not unpin or surface the jump pill (user report 2026-12-09).
+      if (e.deltaY < 0 && c.scrollTop > 0) dispatchFollow({ type: "wheel_up" });
       else onScroll();
     };
     // Touch parity: dragging a finger DOWN the screen moves content UP - the
@@ -229,7 +239,8 @@ export default function HomePage() {
     const onTouchMove = (e: TouchEvent) => {
       if (inNested(e.target)) return;
       const y = e.touches[0]?.clientY ?? null;
-      if (lastTouchY != null && y != null && y > lastTouchY + 4) dispatchFollow({ type: "touch_up" });
+      if (lastTouchY != null && y != null && y > lastTouchY + 4 && c.scrollTop > 0)
+        dispatchFollow({ type: "touch_up" });
       if (y != null) lastTouchY = y;
     };
     const onTouchEnd = () => { lastTouchY = null; };
@@ -588,15 +599,10 @@ export default function HomePage() {
   }, [applyMetaBulk]);
 
   return (
-    <div className="flex flex-col h-screen bg-[var(--bg)] text-[var(--foreground)] overflow-hidden">
-      <TopBar
-        sidebarOpen={sidebarOpen}
-        onToggleSidebar={() => setSidebarOpen(v => !v)}
-        settings={<SettingsMenu effort={effort} onEffortChange={setEffort} onCompactNow={runCompact} />}
-        progress={<ProgressChip progress={turnProgress} onDismiss={dismissProgress} />}
-        browserConversation={activeId ?? "default"}
-      />
-      <div className="flex flex-1 min-h-0">
+    <div
+      className={cn("app", resize.collapsed && "sidebar-collapsed", resize.isDragging && "sidebar-resizing")}
+      style={{ "--sidebar-width": `${resize.width}px` } as CSSProperties}
+    >
       <Sidebar
         conversations={conversations}
         activeId={activeId}
@@ -611,12 +617,24 @@ export default function HomePage() {
         isOpen={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
         onViewAll={() => setViewAllOpen(true)}
+        resize={resize}
+      />
+      <div className="workspace">
+      <TopBar
+        onToggleSidebar={() => setSidebarOpen(v => !v)}
+        onExpandSidebar={() => resize.setCollapsed(false)}
+        settings={<SettingsMenu onCompactNow={runCompact} />}
+        progress={<ProgressChip progress={turnProgress} onDismiss={dismissProgress} />}
+        browserConversation={activeId ?? "default"}
       />
 
-      <main className="flex-1 flex flex-col min-w-0 relative">
+      {/* min-h-0 lets the scroller shrink inside the column flex — without it
+          long turns push the composer bar out of the clip and the list stops
+          scrolling internally (user report 2026-12-09). */}
+      <main className="flex-1 flex flex-col min-w-0 min-h-0 relative">
         {/* Scrollable message area */}
         <div ref={messagesContainerRef} data-testid="messages-scroll" className="chat-messages-scroll flex-1 overflow-y-auto">
-          <div ref={messagesContentRef} className={`max-w-3xl mx-auto px-4 py-8 ${messages.length === 0 ? "min-h-full flex flex-col pb-[14vh]" : "pb-40"}`}>
+          <div ref={messagesContentRef} className={`chat-column px-4 py-8 ${messages.length === 0 ? "min-h-full flex flex-col pb-[14vh]" : "pb-40"}`}>
             {messages.length === 0 ? (
               <EmptyState
                 onSend={(text, atts) => runSend(text, atts)}
@@ -624,6 +642,7 @@ export default function HomePage() {
                 onEffortChange={setEffort}
                 isLoading={status === "streaming"}
                 onStop={stop}
+                modelAlias={tokenMeter.modelAlias}
               />
             ) : (
               <AnimatePresence mode="popLayout">
@@ -633,7 +652,6 @@ export default function HomePage() {
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                    className={i > 0 ? "mt-6" : ""}
                   >
                     <ChatMessage
                       message={m}
@@ -661,15 +679,15 @@ export default function HomePage() {
                 the Retry carrier. */}
             {showRetryBanner(error, messages) && (
               <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
-                className="mt-3 flex items-start gap-2.5 px-4 py-3 rounded-xl bg-white/[0.03] border border-[rgba(255,255,255,0.12)]">
-                <AlertCircle className="w-4 h-4 text-white/60 flex-shrink-0 mt-0.5" />
+                className="mt-3 flex items-start gap-2.5 px-4 py-3 rounded-xl bg-[color:var(--bg-surface)] border border-[color:var(--theme-border)]">
+                <AlertCircle className="w-4 h-4 text-[color:var(--theme-muted)] flex-shrink-0 mt-0.5" />
                 <div className="flex-1">
-                  <p className="text-[13px] text-white/70">{error}</p>
+                  <p className="text-[13px] text-[color:var(--theme-text-soft)]">{error}</p>
                 </div>
                 <button onClick={retry}
                   className="px-2.5 py-1 text-[11px] font-medium rounded-md
-                    text-white/80 hover:bg-white/[0.07]
-                    border border-[rgba(255,255,255,0.12)] transition-colors duration-[120ms] flex items-center gap-1">
+                    text-[color:var(--theme-text-soft)] hover:bg-[color:var(--theme-hover)]
+                    border border-[color:var(--theme-border)] transition-colors duration-[120ms] flex items-center gap-1">
                   <RefreshCw className="w-3 h-3" /> Retry
                 </button>
               </motion.div>
@@ -677,15 +695,15 @@ export default function HomePage() {
 
             {saveError && (
               <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
-                className="mt-3 flex items-start gap-2.5 px-4 py-3 rounded-xl bg-white/[0.03] border border-[rgba(255,255,255,0.12)]">
-                <AlertCircle className="w-4 h-4 text-white/60 flex-shrink-0 mt-0.5" />
+                className="mt-3 flex items-start gap-2.5 px-4 py-3 rounded-xl bg-[color:var(--bg-surface)] border border-[color:var(--theme-border)]">
+                <AlertCircle className="w-4 h-4 text-[color:var(--theme-muted)] flex-shrink-0 mt-0.5" />
                 <div className="flex-1">
-                  <p className="text-[13px] text-white/70">{saveError}</p>
+                  <p className="text-[13px] text-[color:var(--theme-text-soft)]">{saveError}</p>
                 </div>
                 <button onClick={retrySaveNow}
                   className="px-2.5 py-1 text-[11px] font-medium rounded-md
-                    text-white/80 hover:bg-white/[0.07]
-                    border border-[rgba(255,255,255,0.12)] transition-colors duration-[120ms] flex items-center gap-1">
+                    text-[color:var(--theme-text-soft)] hover:bg-[color:var(--theme-hover)]
+                    border border-[color:var(--theme-border)] transition-colors duration-[120ms] flex items-center gap-1">
                   <RefreshCw className="w-3 h-3" /> Retry save
                 </button>
               </motion.div>
@@ -694,23 +712,27 @@ export default function HomePage() {
           </div>
         </div>
 
-        {/* Jump-to-latest pill */}
-        <AnimatePresence>
-          {hasScrolledUp && messages.length > 0 && (
-            <motion.button
-              initial={{ opacity: 0, y: 14, scale: 0.95 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 14, scale: 0.95 }}
-              transition={{ duration: 0.18 }}
-              onClick={() => { followNow(); }}
-              className="absolute bottom-[130px] left-1/2 -translate-x-1/2 z-30
-                flex items-center gap-1.5 px-3 py-1.5 rounded-full
-                surface-glass text-white/80 text-[11px] font-medium shadow-lg shadow-black/50
-                transition-colors duration-[120ms] hover:bg-white/[0.08]">
-              <ArrowDown className="w-3 h-3" /> Jump to latest
-            </motion.button>
-          )}
-        </AnimatePresence>
+        {/* Jump-to-latest pill — centering lives on a PLAIN wrapper: a
+            motion.button's inline transform overrides Tailwind's
+            -translate-x-1/2 and would drop the pill off the composer's
+            center (user report 2026-12-09). */}
+        <div className="pointer-events-none absolute bottom-[130px] left-1/2 -translate-x-1/2 z-30">
+          <AnimatePresence>
+            {hasScrolledUp && messages.length > 0 && (
+              <motion.button
+                initial={{ opacity: 0, y: 14, scale: 0.95 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 14, scale: 0.95 }}
+                transition={{ duration: 0.18 }}
+                onClick={() => { followNow(); }}
+                className="pointer-events-auto flex items-center gap-1.5 px-3 py-1.5 rounded-full
+                  surface-glass text-[color:var(--theme-text-soft)] text-[11px] font-medium shadow-lg
+                  transition-colors duration-[120ms] hover:bg-[color:var(--theme-hover)]">
+                <ArrowDown className="w-3 h-3" /> Jump to latest
+              </motion.button>
+            )}
+          </AnimatePresence>
+        </div>
 
         {/* Bottom composer bar — only visible when there are messages */}
         <AnimatePresence>
@@ -723,13 +745,11 @@ export default function HomePage() {
               transition={{ duration: 0.3, ease: [0.25, 0.1, 0.25, 1] }}
               className="pointer-events-none flex-shrink-0"
             >
-              <div className="pointer-events-auto max-w-3xl mx-auto px-4 pb-4 pt-1">
+              <div className="pointer-events-auto chat-column px-4 pb-4 pt-1">
                 <ChatInput
                   onSend={(text, atts) => runSend(text, atts)}
                   onStop={stop}
                   isLoading={status === "streaming"}
-                  isThinking={isThinking}
-                  reasoningContent={reasoningContent}
                   effort={effort}
                   onEffortChange={setEffort}
                   isResearchMode={false}
@@ -783,32 +803,37 @@ export default function HomePage() {
 }
 
 /**
- * Landing (no active chat): the RUKE logo over a time-aware serif
- * greeting, the hero composer, and a Project / model / effort / mode
- * meta row. Project, model and Manual are inert placeholders kept for
- * features that will be wired up later.
+ * Landing (no active chat) — V7 true-home (styles/home.css): the stroke
+ * mark over a time-aware greeting, the hero composer, and a Project /
+ * model / effort / mode meta row. Project and Manual are (ph)-marked
+ * future hooks; effort is live; the model pill shows the real alias
+ * ("Local" until read or offline). The V7 quiet suggestion chips were
+ * removed on 2026-12-09 per user request ("will add later") — the prefill
+ * plumbing (lib/chat/composerPrefill + ChatInput's listener) stays.
  */
 function EmptyState({
-  onSend, effort, onEffortChange, isLoading, onStop,
+  onSend, effort, onEffortChange, isLoading, onStop, modelAlias,
 }: {
   onSend: (text: string, attachments: Attachment[]) => boolean | Promise<boolean>;
   effort: EffortLevel;
   onEffortChange: (effort: EffortLevel) => void;
   isLoading: boolean;
   onStop: () => void;
+  modelAlias?: string | null;
 }) {
   const [fadeIn, setFadeIn] = useState(false);
+  const name = useProfileName();
 
   useEffect(() => { requestAnimationFrame(() => setFadeIn(true)); }, []);
 
   const hour = new Date().getHours();
   const greeting = hour < 5 || hour >= 23
-    ? `Up late, ${USER_NAME}?`
+    ? `Up late, ${name}?`
     : hour < 12
-      ? `Good morning, ${USER_NAME}`
+      ? `Good morning, ${name}`
       : hour < 17
-        ? `Good afternoon, ${USER_NAME}`
-        : `Good evening, ${USER_NAME}`;
+        ? `Good afternoon, ${name}`
+        : `Good evening, ${name}`;
 
   return (
     <motion.div
@@ -816,34 +841,35 @@ function EmptyState({
       transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
       className="flex flex-col items-center my-auto select-none"
     >
-      {/* Logo + greeting */}
+      {/* Center mark + greeting (V7 .home-center-mark / .true-home-greeting;
+          the V7 date eyebrow is display:none in the final layer — not
+          rendered). */}
       <motion.div
         initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ delay: 0.08, duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
-        className="flex flex-col items-center gap-4 mb-7"
+        className="flex flex-col items-center"
       >
-        <img src="/images/ruke-logo.svg" width="44" height="44" alt="Ruke logo"
-          className="rounded-lg" draggable={false} />
-        <h1 className="font-serif text-[34px] leading-tight tracking-tight
-          text-[var(--foreground)] text-center">
-          {greeting}
-        </h1>
+        <div className="home-center-mark" aria-hidden="true">
+          <RukeMark />
+        </div>
+        <div className="true-home-greeting">
+          <h1>{greeting}</h1>
+          <p>What would you like to do?</p>
+        </div>
       </motion.div>
 
-      {/* Composer + meta row */}
+      {/* Composer + meta row (V7's 720px true-home column) */}
       <motion.div
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ delay: 0.14, duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
-        className="w-full max-w-[660px]"
+        className="w-full max-w-[720px]"
       >
         <ChatInput
           onSend={onSend}
           onStop={onStop}
           isLoading={isLoading}
-          isThinking={false}
-          reasoningContent=""
           effort={effort}
           onEffortChange={onEffortChange}
           isResearchMode={false}
@@ -852,30 +878,20 @@ function EmptyState({
           variant="hero"
         />
 
-        {/* Meta row: Project picker (placeholder) left; model / effort / mode
-            right. Only the effort control is live — the rest are future hooks. */}
-        <div className="flex items-center justify-between mt-2 px-1">
+        {/* Meta row: Project (ph) left; model / effort / mode right. Effort
+            is fully live; the model pill shows the real alias ("Local" until
+            read or offline). */}
+        {/* Project / Manual pills removed on user request 2026-12-09 (they were
+            (ph)-marked future hooks); the real model + effort pills stay. */}
+        <div className="true-home-meta">
+          <div className="home-meta-spacer" />
           <button
-            className="flex items-center gap-1 h-7 px-1.5 rounded text-[12px] text-white/50
-              hover:text-white/80 transition-colors duration-[120ms]"
-            title="Projects — coming soon"
+            className="home-meta-pill"
+            title="Model selection — coming soon"
           >
-            Project
-            <ChevronDown className="w-3 h-3 text-white/30" />
+            {modelAlias || "Local"}
           </button>
-          <div className="flex items-center gap-3">
-            <button className="text-[12px] font-medium text-white/85
-              hover:text-white transition-colors duration-[120ms]"
-              title="Model selection — coming soon">
-              Local Model
-            </button>
-            <EffortControl effort={effort} onEffortChange={onEffortChange} variant="text" />
-            <button className="text-[12px] font-medium text-white/85
-              hover:text-white transition-colors duration-[120ms]"
-              title="Interaction mode — coming soon">
-              Manual
-            </button>
-          </div>
+          <EffortControl effort={effort} onEffortChange={onEffortChange} variant="text" />
         </div>
       </motion.div>
     </motion.div>

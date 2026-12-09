@@ -31,7 +31,7 @@ function StageText({ stage, testid }: { stage: string; testid: string }) {
     <span
       data-testid={testid}
       data-recognised={labelled.recognised ? "true" : "false"}
-      className={cn("text-[10px]", labelled.recognised ? "text-white/55" : "text-amber-300/80")}
+      className={cn("text-[10px]", labelled.recognised ? "text-[color:var(--theme-muted)]" : "text-amber-300/80")}
     >
       {labelled.label}
     </span>
@@ -46,24 +46,24 @@ function WorkerRow({ worker }: { worker: WorkerView }) {
     <li
       data-testid={`ml-worker-${worker.capability}`}
       data-pid={worker.pid}
-      className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-white/65"
+      className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[color:var(--theme-muted)]"
     >
-      <span className="text-white/85">{worker.capability}</span>
-      <span data-testid={`ml-worker-memory-${worker.capability}`} className="text-white/40">
+      <span className="text-[color:var(--theme-text-soft)]">{worker.capability}</span>
+      <span data-testid={`ml-worker-memory-${worker.capability}`} className="text-[color:var(--theme-muted-2)]">
         {memory}
       </span>
-      <span className="text-white/30">pid {worker.pid}</span>
-      <span className="text-white/30">{idle}</span>
-      {worker.heavy && <span className="text-white/30">heavy slot</span>}
+      <span className="text-[color:var(--theme-muted-2)]">pid {worker.pid}</span>
+      <span className="text-[color:var(--theme-muted-2)]">{idle}</span>
+      {worker.heavy && <span className="text-[color:var(--theme-muted-2)]">heavy slot</span>}
       {worker.resident.length > 0 && (
-        <span data-testid={`ml-worker-resident-${worker.capability}`} className="text-white/35">
+        <span data-testid={`ml-worker-resident-${worker.capability}`} className="text-[color:var(--theme-muted-2)]">
           loaded: {worker.resident.join(", ")}
         </span>
       )}
       {inFlight ? (
         <StageText stage={worker.currentStage} testid={`ml-worker-stage-${worker.capability}`} />
       ) : (
-        <span data-testid={`ml-worker-last-${worker.capability}`} className="text-white/35">
+        <span data-testid={`ml-worker-last-${worker.capability}`} className="text-[color:var(--theme-muted-2)]">
           last job: {stageLabel(worker.lastStage).label}
         </span>
       )}
@@ -83,12 +83,12 @@ function CapabilityRow({ capability }: { capability: CapabilityView }) {
       data-status={capability.status}
       className="flex flex-wrap items-baseline gap-x-2 text-[11px]"
     >
-      <span className="text-white/85">{capability.label}</span>
+      <span className="text-[color:var(--theme-text-soft)]">{capability.label}</span>
       <span
         data-testid={`ml-capability-status-${capability.id}`}
         className={cn(
           capability.status === "available" ? "text-emerald-300/80"
-            : capability.status === "unknown" ? "text-white/35"
+            : capability.status === "unknown" ? "text-[color:var(--theme-muted-2)]"
               : "text-amber-300/75",
           "text-[10px] uppercase tracking-wider",
         )}
@@ -96,22 +96,22 @@ function CapabilityRow({ capability }: { capability: CapabilityView }) {
         {capability.statusLabel}
       </span>
       {capability.builtin && (
-        <span data-testid={`ml-capability-builtin-${capability.id}`} className="text-white/35">
+        <span data-testid={`ml-capability-builtin-${capability.id}`} className="text-[color:var(--theme-muted-2)]">
           this repo's own code
         </span>
       )}
       {capability.detail && (
-        <span data-testid={`ml-capability-detail-${capability.id}`} className="text-white/40">
+        <span data-testid={`ml-capability-detail-${capability.id}`} className="text-[color:var(--theme-muted-2)]">
           {capability.detail}
         </span>
       )}
       {capability.qualityNote && (
-        <span data-testid={`ml-capability-quality-${capability.id}`} className="text-white/35">
+        <span data-testid={`ml-capability-quality-${capability.id}`} className="text-[color:var(--theme-muted-2)]">
           {capability.qualityNote}
         </span>
       )}
       {capability.humanStep && (
-        <span data-testid={`ml-capability-step-${capability.id}`} className="text-white/45">
+        <span data-testid={`ml-capability-step-${capability.id}`} className="text-[color:var(--theme-muted-2)]">
           {capability.humanStep}
         </span>
       )}
@@ -129,7 +129,7 @@ export function CapabilityStatusView({
 }) {
   if (!view) {
     return (
-      <div className="p-3 text-[11px] text-white/45" data-testid="ml-status-loading">
+      <div className="p-3 text-[11px] text-[color:var(--theme-muted-2)]" data-testid="ml-status-loading">
         Reading the capability backend status...
       </div>
     );
@@ -140,33 +140,33 @@ export function CapabilityStatusView({
     <div className="p-3 space-y-3 max-h-80 overflow-y-auto" data-testid="ml-status-panel"
       data-state={view.state}>
       <div className="flex items-center justify-between gap-2">
-        <span className="flex items-center gap-1.5 text-[10px] text-white/35 uppercase tracking-wider">
+        <span className="flex items-center gap-1.5 text-[10px] text-[color:var(--theme-muted-2)] uppercase tracking-wider">
           <Server className="w-3 h-3" />
           Capability backend
         </span>
         <button
           onClick={onRefresh}
           data-testid="ml-status-refresh"
-          className="flex items-center gap-1 text-[10px] uppercase tracking-wider text-white/40 hover:text-white/80"
+          className="flex items-center gap-1 text-[10px] uppercase tracking-wider text-[color:var(--theme-muted-2)] hover:text-[color:var(--theme-text-soft)]"
         >
           <RefreshCw className="w-3 h-3" />
           Re-read
         </button>
       </div>
 
-      <div data-testid="ml-status-state" className="text-[11px] text-white/80">
+      <div data-testid="ml-status-state" className="text-[11px] text-[color:var(--theme-text-soft)]">
         {view.stateLabel}
-        {view.endpoint && <span className="text-white/35"> - {view.endpoint}</span>}
+        {view.endpoint && <span className="text-[color:var(--theme-muted-2)]"> - {view.endpoint}</span>}
       </div>
 
       {view.state !== "live" && (
-        <div data-testid="ml-status-blocked" className="space-y-1 rounded-lg bg-white/[0.03] p-2">
+        <div data-testid="ml-status-blocked" className="space-y-1 rounded-lg bg-[color:var(--bg-surface)] p-2">
           <span className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-amber-300/75">
             <ShieldAlert className="w-3 h-3" />
             {view.reason || "state unavailable"}
           </span>
-          {view.detail && <div className="text-[11px] text-white/50">{view.detail}</div>}
-          {view.humanStep && <div className="text-[11px] text-white/65">{view.humanStep}</div>}
+          {view.detail && <div className="text-[11px] text-[color:var(--theme-muted)]">{view.detail}</div>}
+          {view.humanStep && <div className="text-[11px] text-[color:var(--theme-muted)]">{view.humanStep}</div>}
         </div>
       )}
 
@@ -178,8 +178,8 @@ export function CapabilityStatusView({
 
       {supervisor && (
         <div className="space-y-1">
-          <div className="text-[10px] text-white/35 uppercase tracking-wider">Owned helper processes</div>
-          <div data-testid="ml-supervisor-summary" className="text-[11px] text-white/55">
+          <div className="text-[10px] text-[color:var(--theme-muted-2)] uppercase tracking-wider">Owned helper processes</div>
+          <div data-testid="ml-supervisor-summary" className="text-[11px] text-[color:var(--theme-muted)]">
             {`state ${supervisor.state || "unknown"}`}
             {supervisor.uptimeSeconds !== null && ` - up ${Math.round(supervisor.uptimeSeconds)}s`}
             {supervisor.activeJobs !== null && ` - active jobs ${supervisor.activeJobs}`}
@@ -188,7 +188,7 @@ export function CapabilityStatusView({
             {supervisor.heavyImportsAtStartup === null && " - startup import state not reported"}
           </div>
           {supervisor.workers.length === 0 ? (
-            <div data-testid="ml-supervisor-idle" className="text-[11px] text-white/40">
+            <div data-testid="ml-supervisor-idle" className="text-[11px] text-[color:var(--theme-muted-2)]">
               No helper process is alive: heavy models are loaded per job and released when idle.
             </div>
           ) : (
@@ -200,12 +200,12 @@ export function CapabilityStatusView({
       )}
 
       <div className="space-y-1">
-        <span className="flex items-center gap-1.5 text-[10px] text-white/35 uppercase tracking-wider">
+        <span className="flex items-center gap-1.5 text-[10px] text-[color:var(--theme-muted-2)] uppercase tracking-wider">
           <Sparkles className="w-3 h-3" />
           Capabilities
         </span>
         {view.capabilities.length === 0 ? (
-          <div data-testid="ml-capabilities-empty" className="text-[11px] text-white/40">
+          <div data-testid="ml-capabilities-empty" className="text-[11px] text-[color:var(--theme-muted-2)]">
             The backend reported no capability table, so nothing is claimed.
           </div>
         ) : (
@@ -217,10 +217,10 @@ export function CapabilityStatusView({
 
       {view.familyNotes.filter((n) => n.humanStep).length > 0 && (
         <div className="space-y-1">
-          <div className="text-[10px] text-white/35 uppercase tracking-wider">What a human must do</div>
+          <div className="text-[10px] text-[color:var(--theme-muted-2)] uppercase tracking-wider">What a human must do</div>
           <ul className="space-y-1">
             {view.familyNotes.filter((n) => n.humanStep).map((n) => (
-              <li key={n.id} data-testid={`ml-human-step-${n.id}`} className="text-[11px] text-white/55">
+              <li key={n.id} data-testid={`ml-human-step-${n.id}`} className="text-[11px] text-[color:var(--theme-muted)]">
                 {n.id}: {n.humanStep}
               </li>
             ))}

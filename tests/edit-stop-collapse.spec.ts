@@ -121,7 +121,16 @@ test("composer stays editable while a reply is generating", async ({ page }) => 
   upstream.close();
 });
 
-test("editing the user message mid-stream aborts the old reply and regenerates — no redirect to the empty home", async ({ page }) => {
+/**
+ * F153 law (useChat edit(), 2026-11-23): an edit WHILE a turn is generating
+ * is refused — the earlier behavior truncated the histories and the refused
+ * resend destroyed the conversation. This spec predates the law; it was
+ * aligned to it on 2026-12-09 (step 12 validation) instead of re-opening the
+ * destruction bug. Two phases:
+ *   1. mid-stream edit → refused → the turn completes intact;
+ *   2. post-completion edit → allowed → truncate + regenerate.
+ */
+test("mid-stream edit is refused while the turn generates; a post-completion edit truncates and regenerates", async ({ page }) => {
   const upstream = await startPacedUpstream(["FIRST_REPLY ".repeat(300), "SECOND_REPLY done"]);
   await routeTo(page, upstream.port);
   await page.goto("http://localhost:3000/");
@@ -129,6 +138,7 @@ test("editing the user message mid-stream aborts the old reply and regenerates �
 
   await expect(page.locator(STREAMING)).toContainText("FIRST_REPLY", { timeout: 10_000 });
 
+  // ── Phase 1: edit during generation is refused ───────────────────────
   await page.locator(USER_BUBBLE).hover();
   await page.locator('[aria-label="Edit message"]').click();
   const modalBox = page.getByPlaceholder("Edit message…");
@@ -136,13 +146,28 @@ test("editing the user message mid-stream aborts the old reply and regenerates �
   await modalBox.fill("edited question");
   await page.getByRole("button", { name: "Save & regenerate" }).click();
 
-  // The chat view survives — no flip back to the "Local Intelligence" hero.
+  // The chat view survives — no flip back to the empty hero.
+  await expect(page.getByText("Local Intelligence")).toHaveCount(0);
+  // Nothing was truncated or aborted: the bubble keeps its text and the
+  // in-flight stream finishes normally.
+  await expect(page.locator(USER_BUBBLE)).toHaveCount(1);
+  await expect(page.locator(USER_BUBBLE)).toHaveText("original question");
+  await expect(page.locator(DONE)).toBeVisible({ timeout: 15_000 });
+  const firstReplies = (await page.locator(ASSISTANT).allTextContents()).join(" ");
+  expect(firstReplies).toContain("FIRST_REPLY");
+  expect(upstream.connections[0].closed).toBe(true); // completed, not aborted
+
+  // ── Phase 2: after completion the edit truncates and regenerates ─────
+  await page.locator(USER_BUBBLE).hover();
+  await page.locator('[aria-label="Edit message"]').click();
+  const modalBox2 = page.getByPlaceholder("Edit message…");
+  await expect(modalBox2).toBeVisible();
+  await modalBox2.fill("edited question");
+  await page.getByRole("button", { name: "Save & regenerate" }).click();
+
   await expect(page.getByText("Local Intelligence")).toHaveCount(0);
   await expect(page.locator(USER_BUBBLE)).toHaveCount(1);
   await expect(page.locator(USER_BUBBLE)).toHaveText("edited question");
-
-  // The old stream's connection was really closed, and its content is gone.
-  await expect.poll(() => upstream.connections[0].closed, { timeout: 5_000 }).toBe(true);
   await expect(page.locator(DONE)).toBeVisible({ timeout: 15_000 });
   const replies = (await page.locator(ASSISTANT).allTextContents()).join(" ");
   expect(replies).toContain("SECOND_REPLY");

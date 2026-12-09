@@ -116,8 +116,8 @@ export default function ProcessingStatus({ message }: { message: Message }) {
         >
           {logo}
           <span className="text-[13px] text-[var(--muted)] leading-none
-            underline decoration-white/15 underline-offset-2
-            group-hover/websearch:decoration-white/40 transition-colors duration-[120ms]">
+            underline decoration-[color:var(--theme-border-strong)] underline-offset-2
+            group-hover/websearch:decoration-[color:var(--theme-muted)] transition-colors duration-[120ms]">
             {text}
           </span>
         </button>
@@ -135,19 +135,19 @@ export default function ProcessingStatus({ message }: { message: Message }) {
           className="absolute left-0 top-full z-50 mt-1 p-1.5 rounded-lg
             w-[min(460px,calc(100vw-3rem))] max-h-[280px] overflow-y-auto
             bg-[var(--bg-surface)] border border-[var(--border-strong)]
-            shadow-xl shadow-black/50
+            shadow-xl
             animate-in fade-in slide-in-from-top-1
             duration-[140ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
         >
           <div className="flex items-center gap-2 px-1.5 py-1">
-            <span className="text-[11px] font-medium text-white/60">
+            <span className="text-[11px] font-medium text-[color:var(--theme-muted)]">
               {sourcesHeader(entries.length, readingLive)}
             </span>
             {gate && (
               <span
                 data-testid="research-trail-gate-badge"
                 className="ml-auto text-[10px] px-1.5 py-0.5 rounded
-                  bg-white/[0.07] text-white/55 font-medium"
+                  bg-[color:var(--bg-hover)] text-[color:var(--theme-muted)] font-medium"
               >
                 {GATE_BADGE[gate.decidedBy ?? "main-model"] ?? "Gated"}
               </span>
@@ -155,45 +155,45 @@ export default function ProcessingStatus({ message }: { message: Message }) {
           </div>
 
           {gate && gate.queries.length > 0 && (
-            <div className="px-1.5 py-1 border-t border-white/[0.05] space-y-0.5">
+            <div className="px-1.5 py-1 border-t border-[color:var(--theme-border)] space-y-0.5">
               {gate.queries.map((q, i) => (
                 <div key={i} className="flex items-start gap-1.5 text-[11px]">
-                  <span className="text-white/25 font-mono flex-shrink-0 mt-px">Q{i + 1}</span>
-                  <span className="text-white/55">{q.query}</span>
-                  <span className="text-white/25 text-[10px] flex-shrink-0">({q.intent})</span>
+                  <span className="text-[color:var(--theme-muted-2)] font-mono flex-shrink-0 mt-px">Q{i + 1}</span>
+                  <span className="text-[color:var(--theme-muted)]">{q.query}</span>
+                  <span className="text-[color:var(--theme-muted-2)] text-[10px] flex-shrink-0">({q.intent})</span>
                 </div>
               ))}
             </div>
           )}
 
           {acts.length > 0 && (
-            <div className="px-1.5 py-1 border-t border-white/[0.05] space-y-0.5">
+            <div className="px-1.5 py-1 border-t border-[color:var(--theme-border)] space-y-0.5">
               {acts.slice(-10).map((a, i) => (
                 <div key={i} className="flex items-start gap-1.5 text-[11px]">
-                  <span className="text-white/25 font-mono flex-shrink-0 mt-px">R{a.round ?? "-"}</span>
-                  <span className="text-white/55">{activityLine(a, a.status === "started")}</span>
+                  <span className="text-[color:var(--theme-muted-2)] font-mono flex-shrink-0 mt-px">R{a.round ?? "-"}</span>
+                  <span className="text-[color:var(--theme-muted)]">{activityLine(a, a.status === "started")}</span>
                 </div>
               ))}
             </div>
           )}
 
-          <div className="px-0.5 pt-1 pb-0.5 border-t border-white/[0.05] space-y-0.5">
+          <div className="px-0.5 pt-1 pb-0.5 border-t border-[color:var(--theme-border)] space-y-0.5">
             {entries.map(entry => (
               <a
                 key={entry.sourceId} href={entry.url}
                 target="_blank" rel="noopener noreferrer"
                 data-testid="research-trail-source"
                 className="flex items-start gap-2 p-1.5 rounded-md
-                  hover:bg-white/[0.04] transition-colors duration-[120ms]"
+                  hover:bg-[color:var(--theme-hover)] transition-colors duration-[120ms]"
               >
-                <span className="font-mono text-[10px] text-white/35 flex-shrink-0 mt-px">
+                <span className="font-mono text-[10px] text-[color:var(--theme-muted-2)] flex-shrink-0 mt-px">
                   [{entry.sourceId}]
                 </span>
                 <span className="flex-1 min-w-0">
-                  <span className="block text-[11px] text-white/70 truncate">
+                  <span className="block text-[11px] text-[color:var(--theme-text-soft)] truncate">
                     {entry.title || entry.domain}
                   </span>
-                  <span className="block text-[10px] text-white/30 truncate">
+                  <span className="block text-[10px] text-[color:var(--theme-muted-2)] truncate">
                     {entry.domain}
                     {entry.publishedAt ? ` · ${entry.publishedAt.slice(0, 10)}` : ""}
                   </span>

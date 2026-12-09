@@ -59,7 +59,10 @@ test.describe("sidebar multi-select delete", () => {
 
     // Delete → confirm dialog → Cancel keeps everything.
     await modeButton.click();
-    const dialog = page.locator("text=/Delete .* conversation/");
+    // Heading-scoped: the loose text= form also matched the sidebar's
+    // concatenated text (select-strip "Delete N" + any fixture title
+    // containing "conversation") → strict-mode violation against the corpus.
+    const dialog = page.getByRole("heading", { name: /Delete .* conversation/ });
     await expect(dialog).toBeVisible();
     await page.getByRole("button", { name: "Cancel" }).last().click();
     await expect(items).toHaveCount(total);

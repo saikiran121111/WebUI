@@ -142,7 +142,7 @@ export default function SkillsModal({ open, onClose }: SkillsModalProps) {
           className="fixed inset-0 z-50 flex items-center justify-center p-4"
           onClick={onClose}
         >
-          <div className="fixed inset-0 bg-black/70 backdrop-blur-sm" />
+          <div className="fixed inset-0 bg-[color:var(--theme-overlay)] backdrop-blur-sm" />
           <motion.div
             initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 8 }}
             animate={reducedMotion ? { opacity: 1 } : { opacity: 1, scale: 1, y: 0 }}
@@ -153,11 +153,11 @@ export default function SkillsModal({ open, onClose }: SkillsModalProps) {
             aria-label="Skills"
             data-testid="skills-modal"
             className="relative w-full max-w-xl max-h-[85vh] flex flex-col rounded-xl
-              bg-[#0d0d12] border border-white/[0.1] shadow-2xl shadow-black/60"
+              bg-[color:var(--theme-panel)] border border-[color:var(--theme-border)] shadow-2xl"
           >
             {/* Header + tabs */}
-            <div className="flex items-center gap-3 px-4 pt-4 pb-2 border-b border-white/[0.06]">
-              <Blocks className="w-4 h-4 text-white/60" />
+            <div className="flex items-center gap-3 px-4 pt-4 pb-2 border-b border-[color:var(--theme-border)]">
+              <Blocks className="w-4 h-4 text-[color:var(--theme-muted)]" />
               <div className="flex gap-1">
                 {(["install", "installed"] as SkillsTab[]).map((t) => (
                   <button
@@ -166,19 +166,19 @@ export default function SkillsModal({ open, onClose }: SkillsModalProps) {
                     data-testid={"skills-tab-" + t}
                     className={cn(
                       "px-3 py-1.5 text-xs font-medium rounded-lg transition-colors",
-                      tab === t ? "bg-white/[0.08] text-white/90" : "text-white/40 hover:text-white/70",
+                      tab === t ? "bg-[color:var(--bg-active)] text-[color:var(--theme-text)]" : "text-[color:var(--theme-muted-2)] hover:text-[color:var(--theme-text-soft)]",
                     )}
                   >
                     {t === "install" ? "Install Skill" : "Installed Skills"}
                     {t === "installed" && (
-                      <span className="ml-1.5 text-[10px] text-white/30 tabular-nums">{skills.length}</span>
+                      <span className="ml-1.5 text-[10px] text-[color:var(--theme-muted-2)] tabular-nums">{skills.length}</span>
                     )}
                   </button>
                 ))}
               </div>
               <button
                 onClick={onClose}
-                className="ml-auto p-1.5 rounded-lg text-white/40 hover:text-white/80 hover:bg-white/[0.06] transition-colors"
+                className="ml-auto p-1.5 rounded-lg text-[color:var(--theme-muted-2)] hover:text-[color:var(--theme-text-soft)] hover:bg-[color:var(--theme-hover)] transition-colors"
                 aria-label="Close skills modal"
               >
                 <X className="w-4 h-4" />
@@ -188,10 +188,10 @@ export default function SkillsModal({ open, onClose }: SkillsModalProps) {
             <div className="flex-1 overflow-y-auto p-4">
               {tab === "install" && (
                 <div className="space-y-3">
-                  <p className="text-xs text-white/40 leading-relaxed">
+                  <p className="text-xs text-[color:var(--theme-muted-2)] leading-relaxed">
                     Downloads a real skill from a repository with{" "}
-                    <code className="text-white/60">npx -y skills add</code> and moves it into{" "}
-                    <code className="text-white/60">./skills/</code>. Custom skills are never
+                    <code className="text-[color:var(--theme-muted)]">npx -y skills add</code> and moves it into{" "}
+                    <code className="text-[color:var(--theme-muted)]">./skills/</code>. Custom skills are never
                     written from scratch.
                   </p>
                   <input
@@ -199,17 +199,17 @@ export default function SkillsModal({ open, onClose }: SkillsModalProps) {
                     onChange={(e) => setRepoOrCommand(e.target.value)}
                     data-testid="install-repo-input"
                     placeholder="owner/repo  ·  owner/repo --skill name  ·  npx skills add …"
-                    className="w-full bg-white/[0.04] border border-white/[0.1] rounded-lg px-3 py-2.5
-                      text-sm text-white placeholder-white/30 outline-none
-                      focus:border-white/25 transition-colors"
+                    className="w-full bg-[color:var(--theme-input)] border border-[color:var(--theme-border)] rounded-lg px-3 py-2.5
+                      text-sm text-[color:var(--theme-text)] placeholder-[color:var(--theme-muted-2)] outline-none
+                      focus:border-[color:var(--theme-border-strong)] transition-colors"
                   />
-                  <label className="flex items-center gap-2 text-xs text-white/60 cursor-pointer select-none">
+                  <label className="flex items-center gap-2 text-xs text-[color:var(--theme-muted)] cursor-pointer select-none">
                     <input
                       type="checkbox"
                       checked={autoUse}
                       onChange={(e) => setAutoUse(e.target.checked)}
                       data-testid="install-autouse-toggle"
-                      className="accent-indigo-500"
+                      className="accent-[color:var(--theme-switch)]"
                     />
                     Auto-use this skill from a matching scenario
                   </label>
@@ -219,9 +219,9 @@ export default function SkillsModal({ open, onClose }: SkillsModalProps) {
                     data-testid="install-whentouse"
                     rows={2}
                     placeholder="whenToUse — when should this skill fire automatically?"
-                    className="w-full bg-white/[0.04] border border-white/[0.1] rounded-lg px-3 py-2.5
-                      text-sm text-white placeholder-white/30 outline-none resize-none
-                      focus:border-white/25 transition-colors"
+                    className="w-full bg-[color:var(--theme-input)] border border-[color:var(--theme-border)] rounded-lg px-3 py-2.5
+                      text-sm text-[color:var(--theme-text)] placeholder-[color:var(--theme-muted-2)] outline-none resize-none
+                      focus:border-[color:var(--theme-border-strong)] transition-colors"
                   />
                   <button
                     onClick={handleInstall}
@@ -230,8 +230,8 @@ export default function SkillsModal({ open, onClose }: SkillsModalProps) {
                     className={cn(
                       "flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg transition-all",
                       repoOrCommand.trim() && !busy
-                        ? "bg-white text-black hover:bg-white/90 active:scale-[0.96]"
-                        : "bg-white/[0.08] text-white/30 cursor-not-allowed",
+                        ? "bg-[color:var(--theme-text)] text-[color:var(--theme-workspace)] active:scale-[0.96]"
+                        : "bg-[color:var(--bg-active)] text-[color:var(--theme-muted-2)] cursor-not-allowed",
                     )}
                   >
                     {busy
@@ -246,8 +246,8 @@ export default function SkillsModal({ open, onClose }: SkillsModalProps) {
                       className={cn(
                         "flex items-start gap-2 px-3 py-2 rounded-lg text-xs leading-relaxed",
                         errorLine
-                          ? "bg-white/[0.05] border border-[rgba(255,255,255,0.15)] text-white/70"
-                          : "bg-white/[0.03] border border-white/[0.07] text-white/50",
+                          ? "bg-[color:var(--bg-hover)] border border-[color:var(--theme-border-strong)] text-[color:var(--theme-muted)]"
+                          : "bg-[color:var(--bg-surface)] border border-[color:var(--theme-border)] text-[color:var(--theme-muted)]",
                       )}
                     >
                       {errorLine ? <ShieldAlert className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" /> : null}
@@ -262,7 +262,7 @@ export default function SkillsModal({ open, onClose }: SkillsModalProps) {
               {tab === "installed" && (
                 <div className="space-y-3" data-testid="installed-list">
                   {skills.length === 0 && (
-                    <p className="text-xs text-white/35">
+                    <p className="text-xs text-[color:var(--theme-muted-2)]">
                       No skills installed yet. Use the Install Skill tab to download one.
                     </p>
                   )}
@@ -273,32 +273,32 @@ export default function SkillsModal({ open, onClose }: SkillsModalProps) {
                       <div
                         key={skill.skillName}
                         data-testid={"skill-row-" + skill.skillName}
-                        className="px-3 py-3 rounded-xl bg-white/[0.03] border border-white/[0.07] space-y-2"
+                        className="px-3 py-3 rounded-xl bg-[color:var(--bg-surface)] border border-[color:var(--theme-border)] space-y-2"
                       >
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-medium text-white/85 font-mono">/{skill.skillName}</span>
+                          <span className="text-sm font-medium text-[color:var(--theme-text-soft)] font-mono">/{skill.skillName}</span>
                           <SkillBadge skill={skill} />
                           {skill.sourceRepo && (
-                            <span className="text-[10px] text-white/30 truncate">{skill.sourceRepo}</span>
+                            <span className="text-[10px] text-[color:var(--theme-muted-2)] truncate">{skill.sourceRepo}</span>
                           )}
                           <button
                             onClick={() => handleDelete(skill.skillName)}
                             disabled={busy}
                             aria-label={"Delete " + skill.skillName}
-                            className="ml-auto p-1.5 rounded-lg text-white/30 hover:text-white/80 hover:bg-white/[0.06] transition-colors duration-[120ms]"
+                            className="ml-auto p-1.5 rounded-lg text-[color:var(--theme-muted-2)] hover:text-[color:var(--theme-text-soft)] hover:bg-[color:var(--theme-hover)] transition-colors duration-[120ms]"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
                         {skill.description && (
-                          <p className="text-[11px] text-white/40 leading-relaxed line-clamp-2">{skill.description}</p>
+                          <p className="text-[11px] text-[color:var(--theme-muted-2)] leading-relaxed line-clamp-2">{skill.description}</p>
                         )}
                         {skill.blockedReason && (
-                          <p className="text-[11px] text-white/40">{skill.blockedReason} — this skill needs an external image/video generation service.</p>
+                          <p className="text-[11px] text-[color:var(--theme-muted-2)]">{skill.blockedReason} — this skill needs an external image/video generation service.</p>
                         )}
                         <label className={cn(
                           "flex items-center gap-2 text-xs cursor-pointer select-none",
-                          skill.blockedReason ? "text-white/25" : "text-white/60",
+                          skill.blockedReason ? "text-[color:var(--theme-muted-2)]" : "text-[color:var(--theme-muted)]",
                         )}>
                           <input
                             type="checkbox"
@@ -309,7 +309,7 @@ export default function SkillsModal({ open, onClose }: SkillsModalProps) {
                               ...prev,
                               [skill.skillName]: { ...draft, autoUse: e.target.checked },
                             }))}
-                            className="accent-indigo-500"
+                            className="accent-[color:var(--theme-switch)]"
                           />
                           Auto-use (scenario-based lazy loading)
                         </label>
@@ -323,9 +323,9 @@ export default function SkillsModal({ open, onClose }: SkillsModalProps) {
                             ...prev,
                             [skill.skillName]: { ...draft, whenToUse: e.target.value },
                           }))}
-                          className="w-full bg-white/[0.04] border border-white/[0.08] rounded-lg px-2.5 py-2
-                            text-xs text-white placeholder-white/25 outline-none resize-none
-                            focus:border-white/25 transition-colors disabled:opacity-40"
+                          className="w-full bg-[color:var(--theme-input)] border border-[color:var(--theme-border)] rounded-lg px-2.5 py-2
+                            text-xs text-[color:var(--theme-text)] placeholder-[color:var(--theme-muted-2)] outline-none resize-none
+                            focus:border-[color:var(--theme-border-strong)] transition-colors disabled:opacity-40"
                         />
                         <button
                           onClick={() => handleSave(skill.skillName)}
@@ -334,8 +334,8 @@ export default function SkillsModal({ open, onClose }: SkillsModalProps) {
                           className={cn(
                             "px-3 py-1.5 text-[11px] font-medium rounded-lg transition-all",
                             dirty && !busy
-                              ? "bg-white text-black hover:bg-white/90 active:scale-[0.96]"
-                              : "bg-white/[0.06] text-white/25 cursor-not-allowed",
+                              ? "bg-[color:var(--theme-text)] text-[color:var(--theme-workspace)] active:scale-[0.96]"
+                              : "bg-[color:var(--bg-hover)] text-[color:var(--theme-muted-2)] cursor-not-allowed",
                           )}
                         >
                           Save scenario
@@ -347,7 +347,7 @@ export default function SkillsModal({ open, onClose }: SkillsModalProps) {
               )}
             </div>
 
-            <div className="px-4 py-2.5 border-t border-white/[0.06] text-[10px] text-white/25">
+            <div className="px-4 py-2.5 border-t border-[color:var(--theme-border)] text-[10px] text-[color:var(--theme-muted-2)]">
               Skills stay invisible (0 tokens) until you type /name or a scenario matches.
             </div>
           </motion.div>
@@ -361,7 +361,7 @@ function SkillBadge({ skill }: { skill: SkillRecord }) {
   if (skill.blockedReason) {
     return (
       <span className="flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full
-        bg-white/[0.06] text-white/55 border border-[rgba(255,255,255,0.15)]">
+        bg-[color:var(--bg-hover)] text-[color:var(--theme-muted)] border border-[color:var(--theme-border-strong)]">
         <ShieldAlert className="w-2.5 h-2.5" /> Blocked
       </span>
     );
@@ -369,13 +369,13 @@ function SkillBadge({ skill }: { skill: SkillRecord }) {
   if (skill.autoUse && skill.enabled) {
     return (
       <span className="flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full
-        bg-white/[0.08] text-white/70 border border-[rgba(255,255,255,0.12)]">
+        bg-[color:var(--bg-active)] text-[color:var(--theme-muted)] border border-[color:var(--theme-border)]">
         <Zap className="w-2.5 h-2.5" /> Auto-Scenario
       </span>
     );
   }
   return (
-    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-white/[0.06] text-white/45 border border-white/[0.08]">
+    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[color:var(--bg-hover)] text-[color:var(--theme-muted-2)] border border-[color:var(--theme-border)]">
       Manual (/{skill.skillName})
     </span>
   );

@@ -1,7 +1,7 @@
 /* Code block */
 /* Code block */
 .code-block {
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--theme-panel-2);
   border: 1px solid var(--border);
   border-radius: 10px;
   overflow: hidden;
@@ -12,7 +12,7 @@
   display: flex; align-items: center; justify-content: space-between;
   padding: 0.4rem 0.875rem;
   border-bottom: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.015);
+  background: color-mix(in srgb, var(--theme-text) 3%, transparent);
 }
 .code-block-body pre {
   margin: 0; padding: 0;
@@ -42,13 +42,13 @@
   cursor: pointer;
   transition: all 0.15s ease;
 }
-.code-block-copy:hover { background: rgba(255,255,255,0.04); color: var(--muted); }
+.code-block-copy:hover { background: var(--theme-hover); color: var(--muted); }
 
 
-/* ── Shiki dual-theme output ────────────────────────────────────────────
-   highlight.ts emits both palettes as CSS vars on every token; the app is
-   dark-only, so we display the dark vars. !important is required because
-   the light palette arrives as an inline style (Shiki defaultColor:false). */
+/* ── Shiki output ──────────────────────────────────────────────────────
+   highlight.ts emits both palettes as CSS vars on every token (Shiki
+   defaultColor:false → inline styles); only the dark vars are consumed —
+   the light-theme rule was removed with the light themes, 2026-12-09. */
 .code-block-body .shiki,
 .code-block-body .shiki span {
   color: var(--shiki-dark) !important;
@@ -58,9 +58,10 @@
   text-decoration: var(--shiki-dark-text-decoration, inherit) !important;
 }
 
-/* Code body: exact source whitespace, horizontal scroll, no reformatting */
+/* Code body: exact source whitespace, horizontal scroll, no reformatting.
+   Padding = V7 :1551 pre metrics (15px 17px). */
 .code-block-body {
-  padding: 0.875rem 1rem;
+  padding: 15px 17px;
   overflow-x: auto;
 }
 .code-block-body pre {
@@ -121,8 +122,8 @@
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;
 }
-.code-block-ctl:hover { background: rgba(255, 255, 255, 0.04); color: var(--muted); }
-.code-block-ctl.is-active { color: var(--foreground); background: rgba(255, 255, 255, 0.08); }
+.code-block-ctl:hover { background: var(--theme-hover); color: var(--muted); }
+.code-block-ctl.is-active { color: var(--foreground); background: var(--theme-active); }
 .code-block-copy svg, .code-block-ctl svg { width: 0.875rem; height: 0.875rem; }
 .code-block-copy span { font-size: 0.6875rem; }
 
