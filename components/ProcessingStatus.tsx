@@ -86,35 +86,19 @@ export default function ProcessingStatus({ message }: { message: Message }) {
     hasContent: !!message.content,
   }));
 
-  const logo = (
-    <svg
-      className="processing-logo"
-      width="16" height="16" viewBox="0 0 120 120"
-      fill="none" aria-hidden
-    >
-      <rect x="10" y="10" width="100" height="100" rx="26"
-        stroke="currentColor" strokeWidth="8" />
-      <g className="processing-logo-mark" fill="currentColor">
-        <path d="M 79 37 C 72 33, 63 31, 55 33 C 41 36, 37 46, 39 53 C 41 61, 52 63, 61 60 L 61 45 C 54 48, 48 47, 48.5 43.5 C 49 40, 56 38.5, 65 39.5 C 71 40.3, 76 42.5, 79 45.5 L 79 37 Z" />
-        <path d="M 41 83 C 48 87, 57 89, 65 87 C 79 84, 83 74, 81 67 C 79 59, 68 57, 59 60 L 59 75 C 66 72, 72 73, 71.5 76.5 C 71 80, 64 81.5, 55 80.5 C 49 79.7, 44 77.5, 41 74.5 L 41 83 Z" />
-      </g>
-    </svg>
-  );
-
   return (
     <div
       data-testid="processing-status"
       aria-label="Generating"
-      className="relative flex items-start gap-2.5 py-4"
+      className="relative flex items-center min-h-[25px]"
     >
       {entries.length > 0 ? (
         <button
           ref={rowRef} data-testid="web-search-toggle"
           onClick={() => setOpen(v => !v)}
           aria-haspopup="dialog" aria-expanded={open} title="See which sites are being read"
-          className="group/websearch flex items-center gap-2.5 text-left cursor-pointer"
+          className="group/websearch flex items-center text-left cursor-pointer"
         >
-          {logo}
           <span className="text-[13px] text-[var(--muted)] leading-none
             underline decoration-[color:var(--theme-border-strong)] underline-offset-2
             group-hover/websearch:decoration-[color:var(--theme-muted)] transition-colors duration-[120ms]">
@@ -122,10 +106,7 @@ export default function ProcessingStatus({ message }: { message: Message }) {
           </span>
         </button>
       ) : (
-        <div className="flex items-center gap-2.5">
-          {logo}
-          <span className="text-[13px] text-[var(--muted)] leading-none">{text}</span>
-        </div>
+        <span className="text-[13px] text-[var(--muted)] leading-none">{text}</span>
       )}
 
       {open && entries.length > 0 && (
