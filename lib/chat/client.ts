@@ -83,15 +83,12 @@ export class ChatClient {
     if (req.decision_mode) body.decision_mode = req.decision_mode;
     // Compaction's own call bypasses the per-turn pipeline entirely.
     if (req.purpose) body.purpose = req.purpose;
-    // Browser markers (Phase 10 + user rescope 2026-11-07): only the Rust
-    // chat route acts on them, and it strips BOTH keys before anything is
-    // forwarded. `browser_session` rides every send as conversation
-    // identity; `browser_armed` rides ONLY while the Browser Panel is
-    // open (the human's explicit "open browser" action).
-    if (req.browser_session) body.browser_session = req.browser_session;
-    if (req.browser_armed === true) body.browser_armed = true;
+    // 2026-12-09: `conversation_id` rides every send as neutral
+    // conversation identity (research journal + attachment context);
+    // the chat route consumes it and strips it before forwarding.
+    if (req.conversation_id) body.conversation_id = req.conversation_id;
     // P1 clock grounding: the route consumes it for the <runtime_clock>
-    // block and strips it before upstream (same law as browser_session).
+    // block and strips it before upstream (same law as conversation_id).
     if (req.timezone) body.timezone = req.timezone;
     if (body.stream) {
       body.stream_options = { include_usage: true };

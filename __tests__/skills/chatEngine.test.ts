@@ -164,7 +164,10 @@ describe("POST /api/chat — Decision Engine pipeline", () => {
     // separately in the web-search E2E.
     const text = "hey please can you build me a 500-row transaction tracker in excel with SUMIFS alerts thanks";
     const { res, body } = await postChat(text);
-    expect(res.headers.get("x-decision-mode")).toBe("excel");
+    // 2026-12-10: the artifact modes are gone — every turn normalizes to
+    // `standard_chat` and build_decision_skill_block returns None, so there
+    // is no <decision_skill> system row at all.
+    expect(res.headers.get("x-decision-mode")).toBe("standard_chat");
     expect(res.headers.get("X-Used-Skill")).toBeNull(); // core tier never surfaces
     expect(body).toContain("final answer");
 
@@ -173,11 +176,7 @@ describe("POST /api/chat — Decision Engine pipeline", () => {
     expect(last.role).toBe("user");
     expect(last.content).toBe(text); // stripped_prompt is ALWAYS the original message
 
-    const decision = systemBlocks(payload, "<decision_skill");
-    expect(decision).toHaveLength(1);
-    expect(decision[0]).toContain('<core_skill name="xlsx"');
-    expect(decision[0]).toContain("Emit one xlsx fence with live formulas.");
-    expect(decision[0]).toContain("<output_contract_xlsx>");
+    expect(systemBlocks(payload, "<decision_skill")).toHaveLength(0);
     expect(payload.messages.some((m: any) => typeof m.content === "string" && m.content.includes("skill_router"))).toBe(false);
     expect(payload.tools).toBeUndefined();
   });
@@ -186,13 +185,9 @@ describe("POST /api/chat — Decision Engine pipeline", () => {
     const { res } = await postChat("why is my useEffect firing twice");
     expect(res.headers.get("x-decision-mode")).toBe("standard_chat");
     const payload = upstreamPayloads[0];
-    // D-070: the ONLY injected block is the always-on fence catalogue — no skill
-    // body, no mode contract. (This test predates D-070 and asserted zero.)
-    const decision = systemBlocks(payload, "<decision_skill");
-    expect(decision).toHaveLength(1);
-    expect(decision[0]).toContain("<fence_catalogue>");
-    expect(decision[0]).not.toContain("<core_skill");
-    expect(decision[0]).not.toMatch(/<output_contract_/);
+    // 2026-12-10: the collapsed engine injects NO <decision_skill> row (the
+    // D-070 catalogue left with the artifact modes) — zero is the contract.
+    expect(systemBlocks(payload, "<decision_skill")).toHaveLength(0);
     expect(systemBlocks(payload, "<active_skill")).toHaveLength(0);
     // The user's own words stay byte-verbatim and no renderer skill/contract is
     // injected — including no standing browser block (subsystem removed
@@ -204,16 +199,13 @@ describe("POST /api/chat — Decision Engine pipeline", () => {
   it("engine down -> standard_chat fallback, only the catalogue, every renderer stays off", async () => {
     // 2026-10-22: the :8790 engine is gone; routing is in-process
     // (lib/decision/client.ts). There is no "engine down" path anymore —
-    // a non-deliverable message always lands on standard_chat, where the
-    // D-070 fence catalogue is the only injected block (no skill, no contract).
+    // every message lands on standard_chat, which (2026-12-10) injects no
+    // <decision_skill> block at all.
     const { res, body } = await postChat("hello there");
     expect(res.headers.get("x-decision-mode")).toBe("standard_chat");
     expect(body).toContain("final answer");
     const payload = upstreamPayloads[0];
-    const decision = systemBlocks(payload, "<decision_skill");
-    expect(decision).toHaveLength(1);
-    expect(decision[0]).toContain("<fence_catalogue>");
-    expect(decision[0]).not.toMatch(/<output_contract_/);
+    expect(systemBlocks(payload, "<decision_skill")).toHaveLength(0);
     expect(lastUserMessage(payload).content).toBe("hello there"); // verbatim
     expect(systemBlocks(payload, "## Browser agent")).toHaveLength(0); // browser subsystem removed 2026-10-26
   });
@@ -226,7 +218,9 @@ describe("POST /api/chat — Decision Engine pipeline", () => {
     // Repair text reaches the model UNchanged, mode skill still loaded.
     expect(payload.messages[payload.messages.length - 1].content)
       .toBe("Your previous ```xlsx fence failed validation: #REF!");
-    expect(systemBlocks(payload, "<decision_skill")).toHaveLength(1);
+    // 2026-12-10: a legacy `decision_mode: "excel"` request normalizes at the
+    // read boundary; no <decision_skill> row is injected.
+    expect(systemBlocks(payload, "<decision_skill")).toHaveLength(0);
   });
 });
 

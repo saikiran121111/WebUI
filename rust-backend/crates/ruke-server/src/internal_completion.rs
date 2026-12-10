@@ -4,7 +4,7 @@
 //! capacity-1 upstream admission that owns the chat streams — and the one
 //! authority lives in THIS process. So Next posts the completion payload
 //! here over the authenticated loopback bridge (the same
-//! `x-ruke-internal-secret` gate as the browser RPC; dev mode ⇒ the
+//! `x-ruke-internal-secret` gate as the ML job RPC; dev mode ⇒ the
 //! loopback bind is the guard), and ruke-server acquires the permit,
 //! forwards the POST to the configured upstream, and passes the response
 //! back verbatim.
@@ -42,11 +42,11 @@ use axum::body::to_bytes;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
-use futures_util::StreamExt;
 
-use crate::browser_routes::{bridge_ok, bridge_secret_present};
+use crate::ipc::{bridge_ok, bridge_secret_present};
 use crate::AppState;
 
 /// Payload ceiling generous enough for a chat-shaped history while still
@@ -70,11 +70,19 @@ const MAX_DEADLINE_MS: u64 = 900_000;
 fn validated_deadline_ms(raw: Option<u64>) -> Option<u64> {
     let v = raw?;
     if v < MIN_DEADLINE_MS {
-        tracing::warn!(raw = v, clamped_to = MIN_DEADLINE_MS, "internal completion deadline too small");
+        tracing::warn!(
+            raw = v,
+            clamped_to = MIN_DEADLINE_MS,
+            "internal completion deadline too small"
+        );
         return Some(MIN_DEADLINE_MS);
     }
     if v > MAX_DEADLINE_MS {
-        tracing::warn!(raw = v, clamped_to = MAX_DEADLINE_MS, "internal completion deadline too large");
+        tracing::warn!(
+            raw = v,
+            clamped_to = MAX_DEADLINE_MS,
+            "internal completion deadline too large"
+        );
         return Some(MAX_DEADLINE_MS);
     }
     Some(v)
@@ -127,7 +135,11 @@ impl Drop for TokenGuard {
 /// attached. `Ok(None)` means the deadline cut it short; `Err(())` means
 /// the upstream broke the bound or the read failed. Generic over the error
 /// so the bound is unit-testable without a live HTTP server.
-async fn read_capped<S, E>(mut stream: S, token: &CancellationToken, cap: usize) -> Result<Option<Vec<u8>>, ()>
+async fn read_capped<S, E>(
+    mut stream: S,
+    token: &CancellationToken,
+    cap: usize,
+) -> Result<Option<Vec<u8>>, ()>
 where
     S: futures_util::Stream<Item = Result<bytes::Bytes, E>> + Unpin,
 {
@@ -143,7 +155,9 @@ where
             Some(Err(_)) => return Err(()),
             Some(Ok(chunk)) => {
                 if buf.len() + chunk.len() > cap {
-                    tracing::error!("internal completion upstream exceeded the response byte bound");
+                    tracing::error!(
+                        "internal completion upstream exceeded the response byte bound"
+                    );
                     return Err(());
                 }
                 buf.extend_from_slice(&chunk);
@@ -197,7 +211,9 @@ pub async fn completion_post(
     // future is dropped at all (R04 — no orphan jobs, no live token after
     // a disconnect, no retained permit).
     let token = CancellationToken::new();
-    let _token_guard = TokenGuard { token: token.clone() };
+    let _token_guard = TokenGuard {
+        token: token.clone(),
+    };
     let _deadline = validated_deadline_ms(timeout_ms).map(|ms| DeadlineTask::start(&token, ms));
 
     let permit = match state.admission.acquire(&token).await {
@@ -210,17 +226,9 @@ pub async fn completion_post(
             );
         }
         Err(ruke_core::admission::AdmissionError::Cancelled) => {
-            return err(StatusCode::GATEWAY_TIMEOUT, "Timed out waiting for the model endpoint");
-        }
-        Err(ruke_core::admission::AdmissionError::HandoffHeld) => {
-            // Distinct 503 so a TS helper can tell "a job parked the model"
-            // from generic overload and retry later instead of retry-looping.
-            tracing::warn!(
-                "internal completion rejected: a document/media job holds the endpoint lease"
-            );
             return err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "A document or media job has the model parked; retry in a moment.",
+                StatusCode::GATEWAY_TIMEOUT,
+                "Timed out waiting for the model endpoint",
             );
         }
     };
@@ -252,7 +260,12 @@ pub async fn completion_post(
     };
 
     let status = upstream.status();
-    let capped = read_capped(Box::pin(upstream.bytes_stream()), &token, MAX_RESPONSE_BYTES).await;
+    let capped = read_capped(
+        Box::pin(upstream.bytes_stream()),
+        &token,
+        MAX_RESPONSE_BYTES,
+    )
+    .await;
     // `_permit` drops HERE — after the FULL body has been read (or the
     // read was cut short), never at headers-arrival.
     drop(permit);
@@ -263,9 +276,12 @@ pub async fn completion_post(
         Ok(Some(b)) => {
             // Verbatim passthrough: the TS callers keep their existing
             // res.ok / res.json() degradation semantics untouched.
-            let code =
-                StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-            (code, [(axum::http::header::CONTENT_TYPE, "application/json")], b)
+            let code = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+            (
+                code,
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                b,
+            )
                 .into_response()
         }
     }
@@ -309,11 +325,12 @@ mod tests {
             http: reqwest::Client::new(),
             attach_embedder: Arc::new(UnavailableEmbedder),
             conversations: store.clone(),
-            titles: Arc::new(TitleQueue::new(store, slot, Arc::new(UnconfiguredTitleModel))),
-            next_search: None,
-            browser: Arc::new(ruke_browser::engine::BrowserRuntime::new(
-                tmp.path().to_path_buf(),
+            titles: Arc::new(TitleQueue::new(
+                store,
+                slot,
+                Arc::new(UnconfiguredTitleModel),
             )),
+            next_search: None,
         };
         (state, tmp)
     }
@@ -323,7 +340,11 @@ mod tests {
     /// and emptied the queue again). The probe request is the overflow.
     async fn busy_state() -> (crate::AppState, tempfile::TempDir, AdmissionPermit) {
         let (state, tmp) = base_state();
-        let held = state.admission.acquire(&CancellationToken::new()).await.unwrap();
+        let held = state
+            .admission
+            .acquire(&CancellationToken::new())
+            .await
+            .unwrap();
         (state, tmp, held)
     }
 
@@ -380,7 +401,8 @@ mod tests {
         };
         // Let the pending waiter register its slot before probing.
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        let (_env, status) = post_with_secret(&state, r#"{"model":"default","messages":[]}"#, None).await;
+        let (_env, status) =
+            post_with_secret(&state, r#"{"model":"default","messages":[]}"#, None).await;
 
         // Drain the waiter so nothing outlives the test (drop of the
         // holder hands the permit to it; both then released).
@@ -390,16 +412,28 @@ mod tests {
 
         // No early return on an authentication accident: the secret is
         // pinned, so this MUST be the saturation branch (R05).
-        assert_ne!(status, StatusCode::UNAUTHORIZED, "auth must not shadow the assertion");
+        assert_ne!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "auth must not shadow the assertion"
+        );
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
     async fn streaming_payloads_are_rejected_at_the_door() {
         let (state, _tmp) = fresh_state().await;
-        let (_env, status) =
-            post_with_secret(&state, r#"{"stream":true,"model":"default","messages":[]}"#, None).await;
-        assert_ne!(status, StatusCode::UNAUTHORIZED, "auth must not shadow the assertion");
+        let (_env, status) = post_with_secret(
+            &state,
+            r#"{"stream":true,"model":"default","messages":[]}"#,
+            None,
+        )
+        .await;
+        assert_ne!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "auth must not shadow the assertion"
+        );
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
@@ -407,7 +441,11 @@ mod tests {
     async fn non_object_bodies_are_400() {
         let (state, _tmp) = fresh_state().await;
         let (_env, status) = post_with_secret(&state, "null", None).await;
-        assert_ne!(status, StatusCode::UNAUTHORIZED, "auth must not shadow the assertion");
+        assert_ne!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "auth must not shadow the assertion"
+        );
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
@@ -456,9 +494,17 @@ mod tests {
             state.admission.generation_in_flight(),
             "the holder's permit survives an expired waiter"
         );
-        assert_eq!(state.admission.queued(), 0, "the expired waiter handed its slot back");
+        assert_eq!(
+            state.admission.queued(),
+            0,
+            "the expired waiter handed its slot back"
+        );
         drop(held);
-        assert!(state.admission.acquire(&CancellationToken::new()).await.is_ok());
+        assert!(state
+            .admission
+            .acquire(&CancellationToken::new())
+            .await
+            .is_ok());
     }
 
     /// R04: a client that vanishes while QUEUED (axum drops the handler
@@ -472,18 +518,32 @@ mod tests {
                 .method("POST")
                 .uri("/api/ruke/internal/completion")
                 .header(axum::http::header::CONTENT_TYPE, "application/json")
-                .body(Body::from(r#"{"model":"default","messages":[]}"#.to_string()))
+                .body(Body::from(
+                    r#"{"model":"default","messages":[]}"#.to_string(),
+                ))
                 .unwrap();
             crate::build_router(st).oneshot(req).await
         });
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        assert_eq!(state.admission.queued(), 1, "the request registered as a waiter");
+        assert_eq!(
+            state.admission.queued(),
+            1,
+            "the request registered as a waiter"
+        );
         job.abort(); // disconnect simulation: future dropped mid-await
         let _ = job.await;
-        assert_eq!(state.admission.queued(), 0, "dropped waiter handed its slot back");
+        assert_eq!(
+            state.admission.queued(),
+            0,
+            "dropped waiter handed its slot back"
+        );
         assert!(state.admission.generation_in_flight());
         drop(held);
-        assert!(state.admission.acquire(&CancellationToken::new()).await.is_ok());
+        assert!(state
+            .admission
+            .acquire(&CancellationToken::new())
+            .await
+            .is_ok());
     }
 
     /// R04: the deadline timer belongs to the request. If the request ends
@@ -532,7 +592,10 @@ mod tests {
             Ok::<bytes::Bytes, ()>(bytes::Bytes::from_static(b"1234")),
             Ok::<bytes::Bytes, ()>(bytes::Bytes::from_static(b"5678")),
         ]));
-        assert_eq!(read_capped(over, &token, 8).await, Ok(Some(b"12345678".to_vec())));
+        assert_eq!(
+            read_capped(over, &token, 8).await,
+            Ok(Some(b"12345678".to_vec()))
+        );
         let too_many = Box::pin(futures_util::stream::iter(vec![
             Ok::<bytes::Bytes, ()>(bytes::Bytes::from_static(b"12345")),
             Ok::<bytes::Bytes, ()>(bytes::Bytes::from_static(b"67890")),

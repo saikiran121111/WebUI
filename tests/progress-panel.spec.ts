@@ -16,11 +16,11 @@ const CHIP = '[data-testid="progress-chip"]';
 const PANEL = '[data-testid="progress-panel"]';
 const DONE = '[data-testid="assistant-message"][data-state="complete"]';
 
-const PPTX_BODY =
-  '{"filename":"q3.pptx","title":"Q3 Review","tier":"simple","slides":[' +
-  '{"layout":"title","title":"Q3 Review","subtitle":"Progress panel e2e"},' +
-  '{"layout":"bullets","title":"Wins","bullets":["Shipping","Testing"]}]}';
-const REPLY = `Here is the quarterly deck.\n\n\`\`\`pptx\n${PPTX_BODY}\n\`\`\`\nDone.`;
+// 2026-12-10: the pptx renderer tier left, so the deck ask gets a plain
+// standard_chat answer; the progress law (steps, honesty, %s) is unchanged.
+const REPLY =
+  "Here is the quarterly review: Q3 shipped on time, testing coverage rose, " +
+  "and the wins were Shipping and Testing. Done.";
 
 interface StageFrame {
   json: object;
@@ -30,13 +30,13 @@ interface StageFrame {
 
 /**
  * Paced SSE upstream: ruke_stage frames with real counters, then REPLY in
- * small content deltas, then [DONE]. x-decision-mode is set so the UI mounts
- * the ppt renderer (zero-collision rule) and useChat learns the mode.
+ * small content deltas, then [DONE]. x-decision-mode is the single
+ * standard_chat mode and useChat learns it from the header.
  */
 function startProgressUpstream(overrides: Partial<{ readingDelay: number }> = {}) {
   const readingDelay = overrides.readingDelay ?? 450;
   const stageFrames: StageFrame[] = [
-    { json: { ruke_stage: { stage: "decision_done", mode: "ppt", ms: 421 } }, delay: 150 },
+    { json: { ruke_stage: { stage: "decision_done", mode: "standard_chat", ms: 421 } }, delay: 150 },
     { json: { ruke_stage: { stage: "web:gate" } }, delay: 300 },
     { json: { ruke_stage: { stage: "web:searching", total: 2 } }, delay: 450 },
     { json: { ruke_stage: { stage: "web:reading", total: 3 } }, delay: 450 },
@@ -52,7 +52,7 @@ function startProgressUpstream(overrides: Partial<{ readingDelay: number }> = {}
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache",
-      "x-decision-mode": "ppt",
+      "x-decision-mode": "standard_chat",
     });
 
     const timers: NodeJS.Timeout[] = [];
@@ -163,8 +163,9 @@ test("step labels advance in real time as stage events arrive", async ({ page })
     await expect(panel).toContainText("Reading web sources — page 1 of 3", { timeout: 5_000 });
     // Mid-reading the turn is genuinely on its 2nd known step.
     await expect(page.locator(CHIP)).toContainText("Step 2 of 2");
-    // Mode-labeled writing step appears on first content…
-    await expect(panel).toContainText("Building your presentation (PPTX)…", { timeout: 15_000 });
+    // Mode-labeled writing step appears on first content (web ran, so the
+    // web-sourced label is the honest one):
+    await expect(panel).toContainText("Writing the answer (from web sources)…", { timeout: 15_000 });
     // …and by the end the chip has advanced to 3 steps or finished.
     await expect(page.locator(CHIP)).toContainText(/Step 3 of 3|Done/);
   } finally {
@@ -201,7 +202,7 @@ test("overall percent is monotonic and honest while the turn runs", async ({ pag
   }
 });
 
-test("finished turn: chip 'Done', 100%, and a real Presentation/PPTX output row", async ({ page }) => {
+test("finished turn: chip 'Done', 100%, and no artifact output rows (standard_chat)", async ({ page }) => {
   const up = await startProgressUpstream();
   await openWithMock(page, up.port);
   try {
@@ -213,9 +214,8 @@ test("finished turn: chip 'Done', 100%, and a real Presentation/PPTX output row"
     const panel = page.locator(PANEL);
     await expect(panel).toBeVisible(); // reviewable after the turn ends
     await expect(panel).toContainText("100%");
-    await expect(panel.getByText("Outputs", { exact: true })).toBeVisible();
-    await expect(panel).toContainText("Presentation");
-    await expect(panel).toContainText("PPTX");
+    // standard_chat opens no artifact, so the Outputs section never appears.
+    await expect(panel.getByText("Outputs", { exact: true })).toHaveCount(0);
     // Every timeline step is dim/complete now — no live % counter remains.
     await expect(panel.locator("span.tabular-nums")).toHaveCount(1); // only the overall 100%
   } finally {

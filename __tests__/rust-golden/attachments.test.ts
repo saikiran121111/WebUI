@@ -11,7 +11,8 @@
  * Semantics pinned here:
  *  - refs collected across ALL messages, stripped before forwarding upstream;
  *  - evidence block injected as ONE ephemeral system message right before the
- *    (shifted) user turn; frames appended to the user turn as text+image_url;
+ *    (shifted) user turn; 2026-12-09: the media workers left, so the user
+ *    turn carries the question text only (no frame text + image_url parts);
  *  - missing/corrupt index -> honest "no longer available" block (still
  *    counts as an injected block: retrieval_done {1,1});
  *  - empty index -> zero blocks -> retrieval_done {0,0}; retrieval never
@@ -173,16 +174,15 @@ describe("golden: attachment retrieval", () => {
         "§5k (2026-11-13, brief L195): RE-RECORDED wording law — completeness may only qualify the " +
         "locally-preserved copy, never the shown selection ('nothing was truncated' was a completeness " +
         "over-claim over a retrieval sample); both runtimes + corpus moved together. " +
-        "Frames: decision_done, an UNNAMED 'skill' frame (D-070, 2026-11-20: standard_chat now carries " +
-        "the fence CATALOGUE block, so block bytes > 0 on every turn and the frame rides — it names " +
-        "nothing, the core-tier invisibility law), then retrieval then retrieval_done {1,1} " +
-        "(done==total == injected block count). " +
+        "Frames: decision_done, then retrieval then retrieval_done {1,1} " +
+        "(done==total == injected block count). No 'skill' frame on this turn: " +
+        "2026-12-09 removed the artifact modes, so standard_chat carries NO contract block " +
+        "(MODE_CONTRACTS.standard_chat = null) and block bytes stay 0 — the D-070 fence " +
+        "catalogue left with the renderers. " +
         "MESSAGE ORDER (supersedes the historical §8 'block lands after the user turn' production-bug " +
-        "note — that off-by-one was F08-fixed 2026-11-15 by resolveTurnIndex, and D-070 re-armed the " +
-        "block itself): standard_chat now carries a decision_skill block, so the observed order in " +
-        "upstreamCalls[0].bodyJson is [decision_skill, knowledge_index, response_policy, runtime_clock, " +
-        "user] — the marker <decision_skill_block id=\"decision_skill:standard_chat\"> is the FIRST " +
-        "system block. Rust Part 6 reproduces the OBSERVED order. " +
+        "note — that off-by-one was F08-fixed 2026-11-15 by resolveTurnIndex): the observed order in " +
+        "upstreamCalls[0].bodyJson is [knowledge_index, response_policy, runtime_clock, user] — the " +
+        "knowledge block is the FIRST system block. Rust Part 6 reproduces the OBSERVED order. " +
         "P1 (2026-11-01): the live-clock injection adds one <runtime_clock> system block; its content " +
         "is MASKED in the fixture (the clock text itself is pinned by clock unit tests).",
       comparison: "structural",
@@ -190,12 +190,14 @@ describe("golden: attachment retrieval", () => {
         att_id: "att_golden1a", name: "intro-biology.pdf", category: "text",
       }),
     });
-    // D-070 (2026-11-20): the nameless 'skill' frame rides every standard_chat
-    // turn now — the catalogue block makes block bytes > 0 (route.ts:496).
-    expect(stages(logical.frames).map((s) => s.stage)).toEqual(["decision_done", "skill", "retrieval", "retrieval_done"]);
+    // 2026-12-09: standard_chat carries no contract block (the artifact modes
+    // and the D-070 fence catalogue left), so no 'skill' frame rides (route.ts:496).
+    expect(stages(logical.frames).map((s) => s.stage)).toEqual(["decision_done", "retrieval", "retrieval_done"]);
     const done = stages(logical.frames).find((s) => s.stage === "retrieval_done");
     expect(done).toEqual({ stage: "retrieval_done", done: 1, total: 1 });
     const msgs = messagesOf(upstreamCalls[0].bodyJson);
+    expect(msgs.map((m) => m.role)).toEqual(["system", "system", "system", "user"]);
+    expect(String(msgs[0].content)).toContain("<knowledge_index name=\"intro-biology.pdf\">");
     const sys = msgs.find((m) => typeof m.content === "string" && String(m.content).startsWith("<knowledge_index"));
     expect(sys).toBeTruthy();
     expect(String(sys!.content)).toContain("The Calvin cycle fixes carbon dioxide using ATP and NADPH.");
@@ -244,23 +246,24 @@ describe("golden: attachment retrieval", () => {
     expect(msgs.some((m) => String(m.content).includes("<knowledge_index"))).toBe(false);
   });
 
-  it("04 video time_range on standard_chat — keyframes LAND on the user turn (F08 fixed)", async () => {
+  it("04 video time_range on standard_chat — the range retrieval lands (F08 fixed)", async () => {
     const { logical, upstreamCalls } = await runAndRecord({
       rel: "attachments/04-video-time-range-standard-chat.json",
-      scenario: "video attachment, explicit timestamp (time_range) on standard_chat — keyframes reach the user turn",
+      scenario: "video attachment, explicit timestamp (time_range) on standard_chat — the passage reaches the user turn",
       semantics:
         "'around 1:45:00' -> routeQuery single HMS -> time_range [c-180, c+180] -> only the overlapping " +
-        "chunk survives, with a [01:45:00 - 01:46:00] header (fmtStamp). rules() uses the video variant " +
-        "(§5k 2026-11-13: the time_range sample of one chunk out of the whole video must never be called a " +
-        "complete record — RE-RECORDED header + rules bytes). " +
+        "chunk survives, with a [01:45:00 - 01:46:00] header (fmtStamp). rules() uses the single " +
+        "document-reading form (2026-12-09: with the media workers gone the video/recording variants of " +
+        "the record-honesty law left; RE-RECORDED header + rules bytes). " +
         "F08 FIXED (2026-11-15, brief §4): the injection index used to be re-derived as lastUserIdx + 1, " +
         "which on standard_chat (no skill block, no shift) pointed PAST the user turn, so the loaded " +
-        "keyframe was SILENTLY DROPPED. route.ts/pipeline.ts now resolve the turn slot ONCE " +
-        "(resolveTurnIndex) and re-resolve it after every injected block, so the keyframe rides the END " +
-        "of the forwarded user turn (intro text + image_url). retrieval_done {1,1} still counts blocks, " +
-        "not frames. Injection order for this turn (D-070, 2026-11-20: standard_chat now carries the " +
-        "fence-catalogue block): [decision_skill, knowledge_index, response_policy, runtime_clock, " +
-        "user]. (The pre-fix fixture name said keyframes-dropped; renamed with the fix.)",
+        "evidence was SILENTLY DROPPED. route.ts/pipeline.ts now resolve the turn slot ONCE " +
+        "(resolveTurnIndex) and re-resolve it after every injected block, so the block rides BEFORE the " +
+        "forwarded user turn. retrieval_done {1,1} counts blocks. The saved keyframe on the old index " +
+        "stays readable on disk but is never forwarded as an image part (2026-12-09). " +
+        "Injection order for this turn (2026-12-09: the D-070 fence-catalogue block left with the " +
+        "artifact renderers): [knowledge_index, response_policy, runtime_clock, user]. " +
+        "(The pre-fix fixture name said keyframes-dropped; renamed with the fix.)",
       comparison: "structural",
       rawBody: userTurn("What is happening in the training video around 1:45:00?", {
         att_id: "att_golden1d", name: "pivot-table-training.mp4", category: "video",
@@ -271,32 +274,33 @@ describe("golden: attachment retrieval", () => {
     const msgs = messagesOf(upstreamCalls[0].bodyJson);
     const sys = msgs.find((m) => String(m.content).startsWith("<knowledge_index"));
     expect(String(sys!.content)).toContain("[01:45:00 - 01:46:00]\nDemo: rendering the pivot table.");
-    // F08 (2026-11-15): every injected block lands BEFORE the user turn and the
-    // keyframe rides the END of that user turn — no silent drop.
-    // D-070 (2026-11-20): the catalogue block now leads every standard_chat turn.
-    expect(msgs.map((m) => m.role)).toEqual(["system", "system", "system", "system", "user"]);
-    expect(String(msgs[0].content)).toBe("<decision_skill_block id=\"decision_skill:standard_chat\">");
-    expect(String(msgs[1].content)).toContain("<knowledge_index name=\"pivot-table-training.mp4\">");
-    expect(String(msgs[2].content).startsWith("RESPONSE POLICY FOR THIS ASSISTANT:")).toBe(true);
-    expect(String(msgs[3].content).startsWith("<runtime_clock>")).toBe(true);
-    const userParts = msgs[4].content as { type: string }[];
-    expect(userParts.some((p) => p.type === "image_url")).toBe(true);
+    // F08 (2026-11-15): every injected block lands BEFORE the user turn — no
+    // silent drop. 2026-12-09: with the media workers gone the user turn
+    // carries the question text only; the old saved keyframe stays on disk,
+    // and standard_chat carries no contract block (no decision_skill).
+    expect(msgs.map((m) => m.role)).toEqual(["system", "system", "system", "user"]);
+    expect(String(msgs[0].content)).toContain("<knowledge_index name=\"pivot-table-training.mp4\">");
+    expect(String(msgs[1].content).startsWith("RESPONSE POLICY FOR THIS ASSISTANT:")).toBe(true);
+    expect(String(msgs[2].content).startsWith("<runtime_clock>")).toBe(true);
+    const userParts = msgs[3].content as { type: string }[];
+    expect(userParts.some((p) => p.type === "image_url")).toBe(false);
     expect(userParts.some((p) => p.type === "attachment_ref")).toBe(false);
   });
 
-  it("05 excel-pinned video — skill block shifts the turn; keyframe lands (shift-correct path)", async () => {
+  it("05 excel-pinned video — legacy pin reads as standard_chat; block lands (shift-correct path)", async () => {
     const { logical, upstreamCalls } = await runAndRecord({
       rel: "attachments/05-video-frames-with-skill-shift.json",
-      scenario: "same video retrieval with decision_mode excel (skill block present) — correct injection",
+      scenario: "same video retrieval with decision_mode excel (2026-12-09: reads as standard_chat, no skill block) — correct injection",
       semantics:
-        "CONTRAST FIXTURE for 04: with a skill block, route.ts injects decision_skill at lastUserIdx, " +
-        "the user turn really shifts to lastUserIdx+1, and the attachment pipeline then behaves as its " +
-        "comment describes: knowledge block lands BEFORE the user turn; the keyframe rides the END of the " +
-        "user turn — intro text 'Moments from the attached video...' + image_url (data:image/jpeg;base64," +
-        "fixed 1x1 jpeg). Message order after F08 (2026-11-15): [decision_skill, knowledge_index, " +
-        "response_policy, runtime_clock, user]. Pre-fix this was the shift-correct contrast proving " +
-        "04’s drop was the missing-shift case; the fix makes BOTH paths land the frame. " +
-        "§5k (2026-11-13): RE-RECORDED header + video rules bytes (coverage-honest wording).",
+        "CONTRAST FIXTURE for 04: the pinned legacy excel mode reads as standard_chat, so with NO " +
+        "skill block the user turn stays at lastUserIdx and the attachment pipeline behaves as its " +
+        "comment describes: knowledge block lands BEFORE the user turn, which carries the question " +
+        "text only (2026-12-09: the 'Moments from the attached video' intro + image_url frame parts " +
+        "left with the media workers; the excel contract block left with the artifact renderers, so " +
+        "there is no 'skill' stage frame). Message order after F08 (2026-11-15): [knowledge_index, " +
+        "response_policy, runtime_clock, user]. Pre-fix this was the shift-correct " +
+        "contrast proving 04’s drop was the missing-shift case; the fix makes BOTH paths land the " +
+        "block. RE-RECORDED header + document-form rules bytes (coverage-honest wording).",
       comparison: "structural",
       rawBody: JSON.stringify({
         decision_mode: "excel",
@@ -306,21 +310,23 @@ describe("golden: attachment retrieval", () => {
         ] }],
       }),
     });
-    expect(stages(logical.frames).map((s) => s.stage)).toEqual(["decision_done", "skill", "retrieval", "retrieval_done"]);
+    // 2026-12-09: the artifact modes left, so the pinned legacy excel mode
+    // reads as standard_chat with NO contract block — no 'skill' stage frame.
+    expect(stages(logical.frames).map((s) => s.stage)).toEqual(["decision_done", "retrieval", "retrieval_done"]);
     const msgs = messagesOf(upstreamCalls[0].bodyJson);
-    expect(String(msgs[0].content)).toBe("<decision_skill_block id=\"decision_skill:excel\">");
-    expect(upstreamCalls[0].anchors[0].kind).toBe("decision_skill");
-    // F08 (2026-11-15): [decision_skill, knowledge_index, policy, clock, user].
-    expect(String(msgs[1].content)).toContain("<knowledge_index name=\"pivot-table-training.mp4\">");
-    expect(String(msgs[1].content)).toContain("[01:45:00 - 01:46:00]\nDemo: rendering the pivot table.");
-    expect(String(msgs[2].content).startsWith("RESPONSE POLICY FOR THIS ASSISTANT:")).toBe(true);
-    expect(String(msgs[3].content).startsWith("<runtime_clock>")).toBe(true);
-    expect(msgs[4].role).toBe("user");
-    const parts = msgs[4].content as { type: string; text?: string; image_url?: { url: string } }[];
+    // F08 (2026-11-15): [knowledge_index, policy, clock, user].
+    expect(msgs.map((m) => m.role)).toEqual(["system", "system", "system", "user"]);
+    expect(String(msgs[0].content)).toContain("<knowledge_index name=\"pivot-table-training.mp4\">");
+    expect(String(msgs[0].content)).toContain("[01:45:00 - 01:46:00]\nDemo: rendering the pivot table.");
+    expect(String(msgs[1].content).startsWith("RESPONSE POLICY FOR THIS ASSISTANT:")).toBe(true);
+    expect(String(msgs[2].content).startsWith("<runtime_clock>")).toBe(true);
+    expect(msgs[3].role).toBe("user");
+    const parts = msgs[3].content as { type: string; text?: string }[];
+    expect(parts.length).toBe(1);
     expect(parts[0].type).toBe("text");
-    expect(parts.some((p) => p.type === "text" && String(p.text).startsWith("Moments from the attached video"))).toBe(true);
-    const img = parts.find((p) => p.type === "image_url");
-    expect(img && img.image_url!.url.startsWith("data:image/jpeg;base64,")).toBe(true);
+    expect(parts[0].text).toBe("What is happening in the training video around 1:45:00?");
+    expect(parts.some((p) => String(p.text).startsWith("Moments from the attached video"))).toBe(false);
+    expect(parts.some((p) => p.type === "image_url")).toBe(false);
   });
 
   it("06 legacy path runs the SAME retrieval (headers only)", async () => {
@@ -329,9 +335,9 @@ describe("golden: attachment retrieval", () => {
       scenario: "same retrieval on the legacy stream:false path",
       semantics:
         "runTurnPipeline is shared: identical injection/strip behavior on BOTH response shapes — F08 " +
-        "(2026-11-15) fixed the standard_chat off-by-one on both paths and D-070 (2026-11-20) re-armed " +
-        "the standard_chat block, so every block lands BEFORE the " +
-        "user turn: [decision_skill, knowledge_index, response_policy, runtime_clock, user]. Only the stage FRAMES are " +
+        "(2026-11-15) fixed the standard_chat off-by-one on both paths, and 2026-12-09 removed the " +
+        "artifact modes so standard_chat carries no contract block, so every block lands BEFORE the " +
+        "user turn: [knowledge_index, response_policy, runtime_clock, user]. Only the stage FRAMES are " +
         "absent on the legacy path (stage() is a no-op), so retrieval_done never appears. " +
         "§5k (2026-11-13): RE-RECORDED header bytes (coverage-honest wording).",
       comparison: "byte-exact",
@@ -342,11 +348,10 @@ describe("golden: attachment retrieval", () => {
     });
     expect(logical.frames.some((f) => f.kind === "stage")).toBe(false);
     const msgs = messagesOf(upstreamCalls[0].bodyJson);
-    // F08 (2026-11-15) + D-070: block, knowledge, policy, clock, then the user
-    // turn — parity with the progress path.
-    expect(msgs.map((m) => m.role)).toEqual(["system", "system", "system", "system", "user"]);
-    expect(String(msgs[0].content)).toBe("<decision_skill_block id=\"decision_skill:standard_chat\">");
-    expect(String(msgs[1].content)).toContain("<knowledge_index name=\"intro-biology.pdf\">");
+    // F08 (2026-11-15): knowledge, policy, clock, then the user turn — parity
+    // with the progress path (2026-12-09: no contract block on standard_chat).
+    expect(msgs.map((m) => m.role)).toEqual(["system", "system", "system", "user"]);
+    expect(String(msgs[0].content)).toContain("<knowledge_index name=\"intro-biology.pdf\">");
     expect(run.headers["x-decision-mode"]).toBe("standard_chat");
   });
 

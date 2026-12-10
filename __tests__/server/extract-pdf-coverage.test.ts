@@ -30,8 +30,10 @@ describe("PDF coverage — I06", () => {
     expect(r.category).toBe("pdf");
     expect(r.pages).toBe(2);
     expect(r.text).toContain("PDF-ONE-LAYER-TEXT");
+    // 2026-12-10: the `(no OCR engine)` suffix left with the OCR deployments;
+    // the marker ends at the plain limitation clause.
     expect(r.text).toContain(
-      "[PDF coverage: 1 of 2 page(s) carry a text layer; image-only (scanned) pages: 2 — those pages are NOT readable here (no OCR engine)]",
+      "[PDF coverage: 1 of 2 page(s) carry a text layer; image-only (scanned) pages: 2 — those pages are NOT readable here]",
     );
   }, 60_000);
 

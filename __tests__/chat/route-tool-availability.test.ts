@@ -246,7 +246,9 @@ describe("chat route: model-directed web tool availability (no prefetched bundle
     // Post-repair the loop (not the route) reads the journal and builds the
     // prior-evidence block; the route's contract is to hand the loop the
     // server-derived conversation id and the session-timezone date.
-    const res = await post(chatBody({ browser_session: "conv-journal-1" }));
+    // 2026-12-10: `browser_session` retired — the neutral key is
+    // `conversation_id` (captured, sliced(0,200), deleted before upstream).
+    const res = await post(chatBody({ conversation_id: "conv-journal-1" }));
     await res.text();
 
     expect(mocks.runWebToolLoop).toHaveBeenCalledTimes(1);

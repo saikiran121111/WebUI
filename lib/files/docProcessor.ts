@@ -13,9 +13,9 @@ import { annotateCsvRecords } from "./csv-records";
  *
  * Plain text and browser-decodable images are read right here in the browser;
  * everything else is posted to /api/files/extract, where the extraction
- * tooling bundled in node_modules (ffmpeg, 7za, pdf.js) does the work; audio
- * and video transcription runs through the app's ML backend (the pinned
- * Parakeet speech job).
+ * tooling bundled in node_modules (unpdf, 7za, libvips) does the work.
+ * 2026-12-09: audio/video uploads are refused at pick time with a capability
+ * note — the transcription and frame-extraction workers are gone.
  */
 
 /** Shape returned by /api/files/extract (mirrors ExtractResult). */
@@ -25,15 +25,12 @@ interface ExtractResponse {
   text?: string;
   truncated?: boolean;
   pages?: number;
-  transcript?: string;
   dataUrl?: string;
-  /** F152: document frames carry their unit label + region id; video frames
-   *  keep `at` = seconds, document frames use the page/unit ordinal. */
-  frames?: { dataUrl: string; at: number; label?: string; region?: string }[];
+  /** Extra pages of a multi-page image; `at` = 1-based page number. */
+  frames?: { dataUrl: string; at: number }[];
   /** F68: primary image's true pixel dimensions (source, not the delivery raster). */
   width?: number;
   height?: number;
-  durationSec?: number;
   indexed?: boolean;
   chunkCount?: number;
   spine?: string;
@@ -64,11 +61,22 @@ function cap(text: string): { text: string; truncated: boolean } {
 /**
  * Cheap, synchronous gate run the moment a file is picked. No size limit —
  * uploads stream straight to disk (local app); only an empty file is refused.
+ *
+ * 2026-12-09: audio/video are refused HERE, at pick time, with the same
+ * capability note the server's dispatcher raises — extension, MIME and
+ * signature all classify them, so neither side starts a removed worker.
  */
 export function validateAttachment(file: File): Attachment {
   if (file.size === 0) throw new Error(`${file.name} is empty`);
 
   const category = classifyFile(file.name, file.type);
+  if (category === "audio" || category === "video") {
+    throw new Error(
+      `${file.name} is ${category} — this app reads text, documents and images. ` +
+      `Media uploads get no transcription, frame extraction, or processing worker; ` +
+      `share what is on screen as an image screenshot instead.`,
+    );
+  }
   return {
     id: "att_" + Math.random().toString(36).slice(2, 12),
     name: file.name,
@@ -81,12 +89,12 @@ export function validateAttachment(file: File): Attachment {
 }
 
 /**
- * Turn a picked file into a ready attachment: text body, image data URL,
- * transcript, or sampled frames — whatever the model can be shown.
+ * Turn a picked file into a ready attachment: text body, image data URL, or
+ * extra image pages — whatever the model can be shown.
  *
  * I15c: `signal` lets the caller cancel the read when its chip is removed —
- * the server-side extraction (ffmpeg and the speech job) aborts WITH the request,
- * instead of grinding to completion for a file the user already dropped.
+ * the server-side extraction aborts WITH the request, instead of grinding to
+ * completion for a file the user already dropped.
  */
 export async function processAttachment(
   file: File,
@@ -130,17 +138,9 @@ export async function processAttachment(
         if (ANIMATED_CONTAINERS.has(ext)) return await extractOnServer(file, att, signal);
         try {
           const { dataUrl, width, height, frames } = await encodeImage(file);
-          // F152: the canvas path keeps the pixels (direct image uploads are
-          // preserved), but the OCR DECISION is the server's single law: the
-          // same cheap region inspection runs on these bytes, and a
-          // screenshot's recovered label arrives with its engine + region.
-          // A photo pays zero engine calls and this call returns no text.
-          // A text-side failure NEVER fails an upload vision can answer.
-          const recovered = await serverImageText(file, att, signal);
           return {
             ...att, dataUrl, width, height,
             ...(frames?.length ? { frames } : {}),
-            ...(recovered ? { text: recovered } : {}),
             status: "ready",
           };
         } catch {
@@ -193,7 +193,6 @@ async function extractOnServer(
     text: data.text,
     truncated: data.truncated,
     pages: data.pages,
-    transcript: data.transcript,
     dataUrl: data.dataUrl,
     frames: data.frames,
     // F152 audit: the reader's coverage verdict rides the attachment — the
@@ -202,7 +201,6 @@ async function extractOnServer(
     coverageNote: data.coverageNote,
     width: data.width,
     height: data.height,
-    durationSec: data.durationSec,
     // Knowledge-index markers: the full content lives on the server, and the
     // chat route retrieves passages per question from these.
     indexed: data.indexed,
@@ -211,37 +209,6 @@ async function extractOnServer(
     spine: data.spine,
     status: "ready",
   };
-}
-
-/**
- * F152: run the server's region-decision law on a browser-decoded image and
- * return ONLY the recovered text channel (the canvas dataUrl/width/height stay
- * authoritative). The server-side inspection is cheap by design: a photo
- * answers with no text (zero engine calls); a screenshot's label comes back
- * with its engine and region id. Any failure degrades to no text — the upload
- * keeps its pixels, which is what vision needs.
- */
-async function serverImageText(
-  file: File,
-  att: Attachment,
-  signal?: AbortSignal,
-): Promise<string | undefined> {
-  try {
-    const res = await fetch(
-      `/api/files/extract?name=${encodeURIComponent(file.name)}&att=${encodeURIComponent(att.id)}`,
-      {
-        method: "POST",
-        body: file,
-        headers: { "content-type": file.type || "application/octet-stream" },
-        ...(signal ? { signal } : {}),
-      },
-    );
-    if (!res.ok) return undefined;
-    const data = (await res.json().catch(() => null)) as ExtractResponse | null;
-    return data && !data.error ? data.text : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 /** Encode one region of the bitmap: alpha flattened, long side capped, JPEG. */

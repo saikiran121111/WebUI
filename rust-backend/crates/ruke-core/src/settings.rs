@@ -18,9 +18,9 @@
 //! - Writes are atomic: `settings.json.tmp` + rename, JSON pretty-printed
 //!   with 2-space indent and a trailing newline (`JSON.stringify(v, null, 2) + "\n"`).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
-use std::collections::HashMap;
 
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
@@ -185,8 +185,9 @@ impl SettingsStore {
     }
 
     /// The full chain: settings.json > process env > .env.local > fallback. Same order as
-    /// `lib/server/settings.ts` and `ruke_ml/models/provider_config.py`, so chat and the
-    /// lifecycle control calls cannot resolve to two different servers.
+    /// `lib/server/settings.ts` (2026-12-10: the Python lifecycle resolver left with the
+    /// media backend), so chat and the settings routes cannot resolve to two different
+    /// servers.
     fn resolve_layered(&self, file_value: Option<Value>, key: &str, fallback: &str) -> String {
         if let Some(Value::String(s)) = file_value {
             return s;
@@ -264,6 +265,7 @@ fn to_pretty_2(data: &Map<String, Value>) -> String {
 }
 
 /// Env lookup injected so tests never race on process-global env vars.
+#[cfg(test)]
 fn resolve_with(
     file_value: Option<Value>,
     env: impl Fn(&str) -> Option<String>,
@@ -328,10 +330,19 @@ mod tests {
     fn missing_file_yields_empty_settings_and_env_then_fallback_wins() {
         let tmp = tempfile::tempdir().unwrap();
         let store = SettingsStore::new(tmp.path().join("settings.json"));
-        let url = resolve_with(store.get("llm_api_url"), |_| None, "LLM_API_URL", FALLBACK_LLM_API_URL);
+        let url = resolve_with(
+            store.get("llm_api_url"),
+            |_| None,
+            "LLM_API_URL",
+            FALLBACK_LLM_API_URL,
+        );
         assert_eq!(url, FALLBACK_LLM_API_URL);
-        let url2 =
-            resolve_with(None, |_| Some("http://env:1/v1".into()), "LLM_API_URL", FALLBACK_LLM_API_URL);
+        let url2 = resolve_with(
+            None,
+            |_| Some("http://env:1/v1".into()),
+            "LLM_API_URL",
+            FALLBACK_LLM_API_URL,
+        );
         assert_eq!(url2, "http://env:1/v1");
     }
 
@@ -340,7 +351,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = SettingsStore::new(tmp.path().join("settings.json"));
         store.update_settings(&map(json!({"llm_api_url": "http://file:1/v1"})));
-        let url = resolve_with(store.get("llm_api_url"), |_| Some("http://env:1/v1".into()), "LLM_API_URL", FALLBACK_LLM_API_URL);
+        let url = resolve_with(
+            store.get("llm_api_url"),
+            |_| Some("http://env:1/v1".into()),
+            "LLM_API_URL",
+            FALLBACK_LLM_API_URL,
+        );
         assert_eq!(url, "http://file:1/v1");
     }
 
@@ -362,8 +378,14 @@ mod tests {
         // TS spread keeps existing key position on update; new key appends.
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(written.ends_with("}\n"), "trailing newline parity");
-        assert!(written.contains("\n  \"custom_field\": 7,"), "2-space indent parity");
-        assert!(!tmp.path().join("settings.json.tmp").exists(), "tmp cleaned by rename");
+        assert!(
+            written.contains("\n  \"custom_field\": 7,"),
+            "2-space indent parity"
+        );
+        assert!(
+            !tmp.path().join("settings.json.tmp").exists(),
+            "tmp cleaned by rename"
+        );
         // mtime-gated cache: read back reflects the file.
         let store2 = SettingsStore::new(&path);
         assert_eq!(store2.get("custom_field"), Some(json!(7)));
@@ -380,13 +402,25 @@ mod tests {
         std::fs::write(&path, "{ this is not json").unwrap();
         // TS: mtime changed but parse fails ⇒ keep cached data AND keep the
         // stale cached mtime so the next call retries the parse.
-        assert_eq!(store.get("llm_api_key"), Some(json!("good")), "corrupted ⇒ last good parse");
+        assert_eq!(
+            store.get("llm_api_key"),
+            Some(json!("good")),
+            "corrupted ⇒ last good parse"
+        );
 
         std::fs::write(&path, "{ not json again").unwrap();
-        assert_eq!(store.get("llm_api_key"), Some(json!("good")), "still retrying, still old");
+        assert_eq!(
+            store.get("llm_api_key"),
+            Some(json!("good")),
+            "still retrying, still old"
+        );
 
         std::fs::write(&path, "{\"llm_api_key\": \"fixed\"}").unwrap();
-        assert_eq!(store.get("llm_api_key"), Some(json!("fixed")), "recovers after fix");
+        assert_eq!(
+            store.get("llm_api_key"),
+            Some(json!("fixed")),
+            "recovers after fix"
+        );
     }
 
     #[test]
@@ -397,7 +431,12 @@ mod tests {
         let path = tmp.path().join("settings.json");
         std::fs::write(&path, "[1,2,3]").unwrap();
         let store = SettingsStore::new(&path);
-        let url = resolve_with(store.get("llm_api_url"), |_| None, "LLM_API_URL", FALLBACK_LLM_API_URL);
+        let url = resolve_with(
+            store.get("llm_api_url"),
+            |_| None,
+            "LLM_API_URL",
+            FALLBACK_LLM_API_URL,
+        );
         assert_eq!(url, FALLBACK_LLM_API_URL);
     }
 
@@ -410,7 +449,12 @@ mod tests {
         store.clear_settings();
         assert!(!path.exists());
         assert!(store.read_settings().is_empty());
-        let key = resolve_with(store.get("llm_api_key"), |_| None, "LLM_API_KEY", FALLBACK_LLM_API_KEY);
+        let key = resolve_with(
+            store.get("llm_api_key"),
+            |_| None,
+            "LLM_API_KEY",
+            FALLBACK_LLM_API_KEY,
+        );
         assert_eq!(key, FALLBACK_LLM_API_KEY);
     }
 
@@ -441,7 +485,10 @@ mod tests {
             store.dotenv_value("LLM_API_URL").as_deref(),
             Some("http://dotenv:8080/v1/chat/completions")
         );
-        assert_eq!(store.dotenv_value("LLM_API_KEY").as_deref(), Some("key-from-dotenv"));
+        assert_eq!(
+            store.dotenv_value("LLM_API_KEY").as_deref(),
+            Some("key-from-dotenv")
+        );
         assert_eq!(store.dotenv_value("BROKEN_LINE_NO_EQUALS"), None);
         assert_eq!(store.dotenv_value("NOT_ANYWHERE"), None);
         assert_eq!(store.dotenv_path().file_name().unwrap(), ".env.local");
@@ -451,13 +498,22 @@ mod tests {
     fn settings_json_still_wins_over_env_local() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("settings.json");
-        std::fs::write(tmp.path().join(".env.local"), "LLM_API_URL=http://dotenv:1/v1\n").unwrap();
+        std::fs::write(
+            tmp.path().join(".env.local"),
+            "LLM_API_URL=http://dotenv:1/v1\n",
+        )
+        .unwrap();
         let store = SettingsStore::new(&path);
         store.update_settings(&map(json!({"llm_api_url": "http://settings:1/v1"})));
         store.set_upstream_override("unused-because-file-wins-check-below", "unused");
         store.clear_upstream_override();
         // settings.json present + process env unset => file value, not the dotenv value.
-        let url = resolve_with(store.get("llm_api_url"), |_| None, "LLM_API_URL", FALLBACK_LLM_API_URL);
+        let url = resolve_with(
+            store.get("llm_api_url"),
+            |_| None,
+            "LLM_API_URL",
+            FALLBACK_LLM_API_URL,
+        );
         assert_eq!(url, "http://settings:1/v1");
         assert_ne!(url, "http://dotenv:1/v1");
     }
@@ -469,13 +525,19 @@ mod tests {
         let env_file = tmp.path().join(".env.local");
         std::fs::write(&env_file, "LLM_API_URL=http://good:1/v1\n").unwrap();
         let store = SettingsStore::new(&path);
-        assert_eq!(store.dotenv_value("LLM_API_URL").as_deref(), Some("http://good:1/v1"));
+        assert_eq!(
+            store.dotenv_value("LLM_API_URL").as_deref(),
+            Some("http://good:1/v1")
+        );
         // Replace the file with a DIRECTORY at the same name: reading it now fails with
         // ErrorIsADirectory. A fail-open reader would answer "no override"; the honest
         // answer is the last value it actually read.
         std::fs::remove_file(&env_file).unwrap();
         std::fs::create_dir(&env_file).unwrap();
-        assert_eq!(store.dotenv_value("LLM_API_URL").as_deref(), Some("http://good:1/v1"));
+        assert_eq!(
+            store.dotenv_value("LLM_API_URL").as_deref(),
+            Some("http://good:1/v1")
+        );
         // And deleting it for good DOES clear the layer (absence is a real answer).
         std::fs::remove_dir(&env_file).unwrap();
         assert_eq!(store.dotenv_value("LLM_API_URL"), None);

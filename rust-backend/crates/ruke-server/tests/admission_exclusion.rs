@@ -22,7 +22,8 @@ use ruke_core::{
     admission::UpstreamAdmission, settings::SettingsStore, slot::InferenceSlot, turn::TurnCounter,
 };
 use ruke_server::{
-    build_router, persistence::ConversationStore,
+    build_router,
+    persistence::ConversationStore,
     titles::{generate::UnconfiguredTitleModel, queue::TitleQueue},
     AppState,
 };
@@ -73,11 +74,12 @@ fn state_with_mock(mock_url: &str) -> (AppState, tempfile::TempDir) {
         http: reqwest::Client::new(),
         attach_embedder: Arc::new(UnavailableEmbedder),
         conversations: store.clone(),
-        titles: Arc::new(TitleQueue::new(store, slot, Arc::new(UnconfiguredTitleModel))),
-        next_search: None,
-        browser: Arc::new(ruke_browser::engine::BrowserRuntime::new(
-            tmp.path().to_path_buf(),
+        titles: Arc::new(TitleQueue::new(
+            store,
+            slot,
+            Arc::new(UnconfiguredTitleModel),
         )),
+        next_search: None,
     };
     (state, tmp)
 }
@@ -123,7 +125,9 @@ async fn concurrent_chat_and_completion_upstream_overlap_is_one() {
                 .unwrap();
             let resp = r.oneshot(req).await.unwrap();
             let status = resp.status();
-            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap();
             (status, bytes)
         }));
     }

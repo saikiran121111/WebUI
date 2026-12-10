@@ -169,8 +169,10 @@ fn is_word_char(c: char) -> bool {
 fn word_bounds_ok(hay: &str, start: usize, end: usize) -> bool {
     // Match offsets are always char boundaries, so the neighbors are whole
     // code points — exactly what the JS `/u` lookbehind/lookahead reads.
-    let prev_ok = start == 0 || !is_word_char(hay[..start].chars().next_back().expect("char boundary"));
-    let next_ok = end == hay.len() || !is_word_char(hay[end..].chars().next().expect("char boundary"));
+    let prev_ok =
+        start == 0 || !is_word_char(hay[..start].chars().next_back().expect("char boundary"));
+    let next_ok =
+        end == hay.len() || !is_word_char(hay[end..].chars().next().expect("char boundary"));
     prev_ok && next_ok
 }
 
@@ -273,9 +275,14 @@ pub fn comparative_ask(text: &str) -> bool {
 fn js_whitespace(c: char) -> bool {
     matches!(
         c,
-        '\t' | '\u{B}' | '\u{C}' | '\u{20}' | '\u{A0}' | '\u{1680}'
-            | '\u{2000}'..='\u{200A}'
-            | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
+        '\t' | '\u{B}' | '\u{C}' | '\u{20}' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
     ) || c == '\n'
 }
 
@@ -492,8 +499,14 @@ mod tests {
             assert_eq!(fingerprint_query(q), want, "{q}");
         }
         // Identity, not meaning: normalization/case is shared, tokens are not.
-        assert_eq!(fingerprint_query("  Keep\tGOING  "), fingerprint_query("keep going"));
-        assert_ne!(fingerprint_query("keep going"), fingerprint_query("keep going now"));
+        assert_eq!(
+            fingerprint_query("  Keep\tGOING  "),
+            fingerprint_query("keep going")
+        );
+        assert_ne!(
+            fingerprint_query("keep going"),
+            fingerprint_query("keep going now")
+        );
     }
 
     /// F07: the TIME AXIS comes from the content, not from the wording. A
@@ -501,11 +514,20 @@ mod tests {
     /// still work on a text-only index.
     #[test]
     fn route_axis_is_per_content_f07() {
-        assert_eq!(route_query("the 1:20 ratio in this document").mode, QueryMode::TimeRange);
+        assert_eq!(
+            route_query("the 1:20 ratio in this document").mode,
+            QueryMode::TimeRange
+        );
         let r = route_query_in("the 1:20 ratio in this document", RouteAxis::Text);
         assert_eq!(r.mode, QueryMode::PointQa);
-        assert_eq!(route_query_in("show me the first 5 minutes", RouteAxis::Text).mode, QueryMode::PointQa);
-        assert_eq!(route_query_in("show me the first 5 minutes", RouteAxis::Time).mode, QueryMode::TimeRange);
+        assert_eq!(
+            route_query_in("show me the first 5 minutes", RouteAxis::Text).mode,
+            QueryMode::PointQa
+        );
+        assert_eq!(
+            route_query_in("show me the first 5 minutes", RouteAxis::Time).mode,
+            QueryMode::TimeRange
+        );
         // Positive controls: axis=text keeps structure/occurrence/summary rules.
         assert_eq!(
             route_query_in("explain section 3", RouteAxis::Text).mode,
@@ -645,10 +667,7 @@ mod tests {
         assert_eq!(tr("วิดีโอ 4:45"), (Some(105.0), Some(465.0)));
         // Mark-final glue on the whole_video cue (Telugu anusvara) vs spaced.
         assert_eq!(route_query("జాప్తంsummarize").mode, QueryMode::PointQa);
-        assert_eq!(
-            route_query("జాప్తం summarize").mode,
-            QueryMode::WholeVideo
-        );
+        assert_eq!(route_query("జాప్తం summarize").mode, QueryMode::WholeVideo);
         // Pronoun guard: glued pronouns are never counted; spaced ones are.
         assert_eq!(
             count_bounded(

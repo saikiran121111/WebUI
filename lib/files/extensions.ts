@@ -8,8 +8,8 @@
 export type FileCategory =
   | "text"      // read directly as UTF-8
   | "image"     // sent to the model as an image
-  | "audio"     // transcribed server-side
-  | "video"     // frames extracted server-side
+  | "audio"     // 2026-12-09: recognized, then refused at upload — no transcription worker
+  | "video"     // 2026-12-09: recognized, then refused at upload — no frame extraction worker
   | "archive"   // text members extracted server-side
   | "office"    // docx/xlsx/pptx/odt/ods/odp/epub — ZIP+XML
   | "pdf"
@@ -39,10 +39,9 @@ const EXT_CATEGORY: Record<string, FileCategory> = {
   bmp: "image", tif: "image", tiff: "image", heic: "image", heif: "image",
   avif: "image", ico: "image",
 
-  // audio
+  // audio / video — classified so old saved attachments keep their label and
+  // new uploads get an early, clear capability note (no media workers)
   mp3: "audio", wav: "audio", m4a: "audio", aac: "audio", ogg: "audio", flac: "audio",
-
-  // video
   mp4: "video", mpeg: "video", mpg: "video", mov: "video", avi: "video",
   mkv: "video", webm: "video", "3gp": "video",
 
@@ -115,8 +114,8 @@ export const TEXT_CHAR_LIMIT = 48000;
 /**
  * Human-readable size label for error messages ("512 MB", "1.5 GB").
  * There is deliberately NO attachment size cap: this is a local app, the
- * upload streams straight to disk, and ffmpeg and the speech job read media from that
- * path — the only real limit is the user's free disk space.
+ * upload streams straight to disk, and the readers stream from that path —
+ * the only real limit is the user's free disk space.
  */
 export function sizeLimitLabel(bytes: number): string {
   const mb = bytes / (1024 * 1024);
@@ -130,6 +129,14 @@ export function isTextual(cat: FileCategory): boolean {
   return cat === "text" || cat === "notebook" || cat === "rtf";
 }
 
-/** The full accept-string for the file input, mirroring EXT_CATEGORY. */
+/**
+ * The accept-string for the file input, mirroring EXT_CATEGORY.
+ * 2026-12-09: audio/video extensions are dropped from the picker — media
+ * uploads are refused at pick time with the capability note, so the dialog
+ * never offers a format that cannot be processed.
+ */
 export const ACCEPT_EXTENSIONS: string =
-  Object.keys(EXT_CATEGORY).map(e => "." + e).join(",") + ",Dockerfile,Makefile";
+  Object.keys(EXT_CATEGORY)
+    .filter(e => EXT_CATEGORY[e] !== "audio" && EXT_CATEGORY[e] !== "video")
+    .map(e => "." + e)
+    .join(",") + ",Dockerfile,Makefile";

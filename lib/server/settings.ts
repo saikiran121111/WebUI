@@ -13,12 +13,12 @@ import path from "node:path";
  * F44 (amendment 8 Â§B): the project's own `.env.local` is now a real layer in this
  * resolver, not a private Python source. Before this, TypeScript resolved
  * settings.json > env > fallback while the Python lifecycle resolver read
- * env/.env.local first â€” two resolvers over one setting, which let a chat request go to
- * the server named in settings.json while a handoff unloaded the server named in
- * .env.local. One chain, one order, in every language:
+ * env/.env.local first â€” two resolvers over one setting. One chain, one
+ * order, in every language:
  *   settings.json > process.env > .env.local > fallback.
- * The lifecycle (unload/reload) URLs are DERIVED FROM THE CHAT URL'S ORIGIN unless they
- * are configured explicitly, so chat and lifecycle can no longer point apart.
+ * 2026-12-10: the unload/reload lifecycle belonged to the Python media
+ * backend, so the derived lifecycle URLs and their env names left with it;
+ * the chain now resolves only the chat URL and key.
  */
 
 const SETTINGS_FILE = path.join(process.cwd(), "settings.json");
@@ -26,23 +26,8 @@ const DOTENV_FILE = path.join(process.cwd(), ".env.local");
 const LLM_FALLBACK = "http://127.0.0.1:8080/v1/chat/completions";
 const LLM_KEY_FALLBACK = "no-key";
 
-/** Same names as python-backend/ruke_ml/models/provider_config.py. */
-const ENV_CONTROL_ORIGIN = "RUKE_LLM_ENDPOINT";
-const ENV_UNLOAD_URL = "LLM_UNLOAD_URL";
-const ENV_RELOAD_URL = "LLM_RELOAD_URL";
-/**
- * One lifecycle base whose PATH PREFIX is preserved verbatim: `<base>/unload`, `<base>/load`.
- * The default remains the control origin, because that is what is proven live on this host
- * (Strata serves POST /unload and POST /load at the root - F32 measured 51,079 MiB RAM plus
- * 9,483 MiB VRAM freed at http://127.0.0.1:8080). An origin-only derivation must not be the
- * only choice, because it drops the prefix a gateway mounts the API under. Mirrors
- * ENV_LIFECYCLE_BASE in python-backend/ruke_ml/models/provider_config.py.
- */
-const ENV_LIFECYCLE_BASE = "RUKE_LIFECYCLE_BASE";
 const ENV_PROVIDER = "RUKE_LLM_PROVIDER";
 const ENV_MODEL = "RUKE_LLM_MODEL";
-const ENV_AUTOMATIC_HANDOFF = "RUKE_LLM_AUTOMATIC_HANDOFF";
-const ENV_LEGACY_ALLOW_UNLOAD = "RUKE_OCR_ALLOW_UNLOAD";
 
 export interface SettingsShape {
   llm_api_url?: string;
@@ -53,19 +38,10 @@ export interface SettingsShape {
    * server only persists it; it never touches the LLM endpoint.
    */
   compact_thresholds?: { auto: 0 | 1; tokens: number };
-  /**
-   * The ASR preference. The final decision (2026-11-22) froze ONE engine —
-   * the pinned Parakeet — so the key now exists only to migrate an obsolete
-   * stored selection VISIBLY to the fixed id (app/api/settings/route.ts,
-   * settings_routes.rs). Model IDs, never paths.
-   */
-  speech_model?: string;
-  /** The named OCR engine; unset means the PaddleOCR default. */
-  ocr_engine?: "paddle" | "tesseract" | "";
-  // `model_mirror` and `hf_token` are REMOVED (final-decision addendum
-  // 2026-11-22): the model-manager surface that read them (supervisor
-  // /models, ml_models.rs, the Settings picker) is gone, and the settings
-  // routes purge any stored value on read.
+  // `speech_model`, `ocr_engine`, `model_mirror` and `hf_token` are REMOVED
+  // (final-decision addendum 2026-11-22 + 2026-12-10 media-backend
+  // removal): the Hugging Face surface and the Python ASR/OCR engines are
+  // gone, and the settings routes purge any stored value on read.
 }
 
 let cachedMtimeMs: number | null = null;
@@ -154,23 +130,6 @@ function resolveLayer(settingsValue: string | undefined, envName: string): {
   return null;
 }
 
-function originOf(url: string): string | null {
-  try {
-    return new URL(url).origin;
-  } catch {
-    return null;
-  }
-}
-
-function readBool(name: string): boolean | null {
-  const got = resolveLayer(undefined, name);
-  if (!got) return null;
-  const raw = got.value.toLowerCase();
-  if (["1", "true", "yes", "on"].includes(raw)) return true;
-  if (["0", "false", "no", "off"].includes(raw)) return false;
-  return null;
-}
-
 /**
  * The live model server URL. settings.json wins, env is next-best,
  * then the project's own .env.local, then the hardcoded fallback.
@@ -188,27 +147,16 @@ export function llmApiKey(): string {
 export interface ProviderConfig {
   chatUrl: string;
   apiKey: string;
-  /** Origin of the chat URL (or an explicit RUKE_LLM_ENDPOINT override). */
-  controlOrigin: string;
-  /** Configured RUKE_LIFECYCLE_BASE with its path prefix preserved; "" when the origin is used. */
-  lifecycleBase: string;
-  /** Always the same origin as chatUrl unless configured otherwise. */
-  unloadUrl: string;
-  reloadUrl: string;
-  /** True when the lifecycle URLs were configured rather than derived. */
-  lifecycleExplicit: boolean;
   providerHint: string;
   modelId: string;
-  /** Whether a heavy job MAY take the coordinated unload/load window by configuration. */
-  automaticHandoff: boolean;
-  handoffSource: string;
   configSource: Record<string, string>;
 }
 
 /**
- * The ONE provider configuration for this process. Any code that talks to the main model â€”
- * chat, titles, compaction, or the unload/reload lifecycle â€” resolves it here so they can
- * never disagree about which server is being controlled.
+ * The ONE provider configuration for this process. Any code that talks to the
+ * main model â€” chat, titles, compaction â€” resolves it here so they can
+ * never disagree about which server is being used. (2026-12-10: the
+ * unload/reload lifecycle fields left with the Python media backend.)
  */
 export function providerConfig(): ProviderConfig {
   const settings = readSettings();
@@ -222,69 +170,10 @@ export function providerConfig(): ProviderConfig {
   const apiKey = key?.value ?? LLM_KEY_FALLBACK;
   source.apiKey = key?.source ?? "fallback(LLM_API_KEY)";
 
-  const pinned = resolveLayer(undefined, ENV_CONTROL_ORIGIN);
-  const derived = originOf(chatUrl);
-  const controlOrigin = pinned
-    ? pinned.value.replace(/\/+$/, "")
-    : derived ?? (originOf(LLM_FALLBACK) ?? "http://127.0.0.1:8080");
-  source.controlOrigin = pinned
-    ? pinned.source
-    : derived
-      ? `derived-from-chatUrl(${source.chatUrl})`
-      : "fallback(chat url is not an absolute URL)";
-
-  const unload = resolveLayer(undefined, ENV_UNLOAD_URL);
-  const reload = resolveLayer(undefined, ENV_RELOAD_URL);
-  // One anchor for BOTH lifecycle paths, so the pair can never be built from two bases.
-  // RUKE_LIFECYCLE_BASE preserves whatever path prefix it names; the default is the control
-  // origin, which keeps the root-mounted endpoints this deployment actually serves.
-  const base = resolveLayer(undefined, ENV_LIFECYCLE_BASE);
-  const lifecycleBase = base ? base.value.replace(/\/+$/, "") : "";
-  const anchor = lifecycleBase || controlOrigin;
-  source.lifecycleBase = base
-    ? `${base.source} (path prefix preserved)`
-    : "unset(append to the control origin, which preserves the root-mounted lifecycle " +
-      "endpoints this deployment serves)";
-  const anchorSource = lifecycleBase ? source.lifecycleBase : source.controlOrigin;
-  const unloadUrl = unload?.value ?? `${anchor}/unload`;
-  const reloadUrl = reload?.value ?? `${anchor}/load`; // Strata serves POST /load
-  source.unloadUrl = unload?.source ?? `derived(${anchorSource})`;
-  source.reloadUrl = reload?.source ?? `derived(${anchorSource})`;
-
   const providerHint = resolveLayer(undefined, ENV_PROVIDER)?.value ?? "";
   const modelId = resolveLayer(undefined, ENV_MODEL)?.value ?? "";
 
-  const configured = readBool(ENV_AUTOMATIC_HANDOFF);
-  const legacy = readBool(ENV_LEGACY_ALLOW_UNLOAD);
-  const automaticHandoff = configured ?? legacy ?? true;
-  source.automaticHandoff =
-    (configured !== null
-      ? resolveLayer(undefined, ENV_AUTOMATIC_HANDOFF)?.source
-      : legacy !== null
-        ? resolveLayer(undefined, ENV_LEGACY_ALLOW_UNLOAD)?.source
-        : undefined) ??
-    "default(true: only ever used when the job does not fit and the provider supports lifecycle calls)";
-
-  return {
-    chatUrl,
-    apiKey,
-    controlOrigin,
-    lifecycleBase,
-    unloadUrl,
-    reloadUrl,
-    lifecycleExplicit: Boolean(unload || reload),
-    providerHint,
-    modelId,
-    automaticHandoff,
-    handoffSource: source.automaticHandoff,
-    configSource: source,
-  };
-}
-
-/** Lifecycle URLs that follow whatever chat is using. Never a second endpoint choice. */
-export function llmLifecycleUrls(): { unloadUrl: string; reloadUrl: string } {
-  const cfg = providerConfig();
-  return { unloadUrl: cfg.unloadUrl, reloadUrl: cfg.reloadUrl };
+  return { chatUrl, apiKey, providerHint, modelId, configSource: source };
 }
 
 /**

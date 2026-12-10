@@ -3,30 +3,12 @@
   "note": "GENERATED — do not edit by hand. Regenerate with `npm run contracts:generate`; drift gate: `npm run contracts:check`. Rust binder: crates/ruke-contracts/tests/manifest_drift.rs. TS binder: __tests__/rust-golden/contract-manifest.test.ts.",
   "decisionModes": {
     "order": [
-      "excel",
-      "docs",
-      "pdf",
-      "ppt",
-      "chart",
-      "html_render",
       "standard_chat"
     ],
     "skill": {
-      "excel": "xlsx",
-      "docs": "docx",
-      "pdf": "pdf",
-      "ppt": "pptx",
-      "chart": null,
-      "html_render": "html-viewer",
       "standard_chat": null
     },
     "fence": {
-      "excel": "xlsx",
-      "docs": "docx",
-      "pdf": "html",
-      "ppt": "pptx",
-      "chart": "chart",
-      "html_render": "html",
       "standard_chat": null
     },
     "contractBlocks": "per-mode prompt blocks are TS-owned (lib/decision/contracts.ts MODE_CONTRACTS), generated into crates/ruke-decision/src/contracts_generated.rs by gen-mode-contracts.mjs; byte identity is pinned by fixtures/skills/06-mode-contracts-hashes.json + ruke-decision/tests/fixture_replay.rs — not duplicated here"
@@ -165,11 +147,6 @@
       },
       {
         "name": "coverage",
-        "present": "optional-omit-when-absent",
-        "nullable": false
-      },
-      {
-        "name": "session",
         "present": "optional-omit-when-absent",
         "nullable": false
       },
@@ -376,16 +353,6 @@
         "nullable": false
       },
       {
-        "name": "turn",
-        "present": "optional-omit-when-absent",
-        "nullable": false
-      },
-      {
-        "name": "tabId",
-        "present": "optional-omit-when-absent",
-        "nullable": false
-      },
-      {
         "name": "activity",
         "present": "optional-omit-when-absent",
         "nullable": false
@@ -486,16 +453,6 @@
             "nullable": false
           }
         ]
-      },
-      {
-        "name": "speech_model",
-        "present": "optional-omit-when-absent",
-        "nullable": false
-      },
-      {
-        "name": "ocr_engine",
-        "present": "optional-omit-when-absent",
-        "nullable": false
       }
     ]
   },

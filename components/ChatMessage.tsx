@@ -259,9 +259,6 @@ export default memo(function ChatMessage({ message, onEdit, onSend }: ChatMessag
               decisionMode={message.decisionMode}
               citationMap={citationMap}
             />
-            {message.fenceRepair && (
-              <div className="fence-repair-note" data-testid="fence-repair-note">{message.fenceRepair}</div>
-            )}
             {citations.length > 0 && (
               <CitationsBlock citations={citations} />
             )}

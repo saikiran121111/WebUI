@@ -20,8 +20,10 @@
 //! - [`retrieve`] — hybrid cosine+BM25 → RRF fusion, budget pack
 //! - [`notes`] — lazy per-spine-block course notes (the only throwing path
 //!   is [`Cancelled`] ⇔ TS AbortError)
-//! - [`turn`] — per-turn evidence assembly (refs, anchoring, blocks,
-//!   keyframes). `stripAttachmentRefs` stays SHARED in
+//! - [`turn`] — per-turn evidence assembly (refs, anchoring, blocks).
+//!   2026-12-09: the media workers left, so frame sampling, targeted
+//!   rereads, fresh audio decodes and on-demand frame seeks are gone.
+//!   `stripAttachmentRefs` stays SHARED in
 //!   `ruke-server::chat::attach` — this crate must not duplicate it.
 //!
 //! Cross-cutting documented deviations (observable only in unsupported
@@ -36,20 +38,16 @@
 //!   [`embedder`]) when the supervisor pair is configured, else
 //!   [`UnavailableEmbedder`] ⇔ TS `embedOne` throw ⇒ empty vec ⇒
 //!   BM25-alone ranking.
-//! - Frame base64 is hand-rolled standard-alphabet (no base64 crate).
 //! - F09b: dense vectors are only scored when the index's own provenance
 //!   stamp and the stored shapes agree (see [`vectors`]); a length-mismatched
 //!   cosine product is a meaningless number, not a weaker score.
 
 use tokio_util::sync::CancellationToken;
 
-pub mod audio_reread;
 pub mod bm25;
 pub mod embedder;
 pub mod format;
-pub mod frame_seek;
 pub mod notes;
-pub mod reread;
 pub mod retrieve;
 pub mod router;
 pub mod store;
@@ -120,8 +118,7 @@ pub use crate::router::{
 };
 pub use crate::store::{
     has_index, index_dir, read_index, read_notes, read_notes_with_version, read_shown,
-    read_shown_entry, remove_index, shown_key, valid_att_id, write_notes, write_shown,
-    ShownEntry,
+    read_shown_entry, remove_index, shown_key, valid_att_id, write_notes, write_shown, ShownEntry,
 };
 pub use crate::turn::{
     anchor_query, build_attachment_turn, collect_attachment_refs, AttachmentRef,

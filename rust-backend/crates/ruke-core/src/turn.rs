@@ -34,7 +34,11 @@ impl TurnCounter {
     pub fn turn(&self) -> Arc<TurnContext> {
         let turn_id = self.next.fetch_add(1, Ordering::Relaxed);
         let span = tracing::info_span!("turn", turn_id = turn_id);
-        Arc::new(TurnContext { turn_id, root: CancellationToken::new(), span })
+        Arc::new(TurnContext {
+            turn_id,
+            root: CancellationToken::new(),
+            span,
+        })
     }
 }
 
@@ -89,10 +93,13 @@ mod tests {
         let search = t.child();
         let retrieval = t.child();
         search.child_token().cancel(); // grandchild cancel
-        search.cancel();               // the search facility itself fails (non-fatal)
+        search.cancel(); // the search facility itself fails (non-fatal)
         assert!(search.is_cancelled());
         assert!(!retrieval.is_cancelled(), "sibling subtree untouched");
-        assert!(!t.is_cancelled(), "root untouched by a non-fatal sub-failure");
+        assert!(
+            !t.is_cancelled(),
+            "root untouched by a non-fatal sub-failure"
+        );
     }
 
     #[tokio::test]

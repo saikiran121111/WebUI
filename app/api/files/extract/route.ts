@@ -13,7 +13,7 @@ const log = childLogger("api/files/extract");
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-// Whisper / ffmpeg work can run long; keep the handler out of any caching layer.
+// Parsing large files can run long; keep the handler out of any caching layer.
 export const revalidate = 0;
 
 const TMP_DIR = path.join(process.cwd(), ".data", "tmp");
@@ -37,16 +37,16 @@ function tmpPathFor(name: string): string {
 
 /**
  * POST a file's raw bytes (filename via ?name=) and get back whatever content
- * can be read out of it: text, transcript, image/frames as data URLs.
+ * can be read out of it: text, image/frames as data URLs.
  *
  * The browser handles plain text and decodable images itself; everything else
  * comes here, where the extraction tooling bundled in node_modules runs.
  *
  * This is a local app, so the body is streamed straight to a scratch file and
- * ffmpeg/whisper read the media from that path — a multi-GB video uploads and
- * extracts without ever being buffered whole in memory. (The browser cannot
- * hand over the original file's absolute path, so the bytes still cross the
- * local HTTP boundary once — but the file on disk is never moved or touched.)
+ * the readers parse it from that path — a multi-GB file uploads and extracts
+ * without ever being buffered whole in memory. (The browser cannot hand over
+ * the original file's absolute path, so the bytes still cross the local HTTP
+ * boundary once — but the file on disk is never moved or touched.)
  *
  * There is no size cap: the stream is unbounded, and the only real limit is
  * free disk space for the scratch file.
@@ -83,9 +83,9 @@ export async function POST(req: NextRequest) {
     // the extractor ALSO magic-sniffs the bytes, so a renamed file still gets
     // the reader its actual format needs.
     const mime = req.headers.get("content-type") ?? undefined;
-    // I15: the request's own abort signal rides down into ffmpeg/whisper —
-    // a client that goes away mid-upload cancels the heavy work instead of
-    // leaving it grinding on for an attachment that no longer exists.
+    // I15: the request's own abort signal rides down into the extraction —
+    // a client that goes away mid-upload cancels the work instead of leaving
+    // it grinding on for an attachment that no longer exists.
     const result = await extractFileFromPath(name, tmp, att, mime, req.signal);
 
     // I26: keep the original bytes durable, keyed by the attachment id, so a

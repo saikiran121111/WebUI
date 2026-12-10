@@ -320,9 +320,6 @@ mod tests {
                 Arc::new(FixedTitle("Generated Title")),
             )),
             next_search: None,
-            browser: Arc::new(ruke_browser::engine::BrowserRuntime::new(
-                tmp.path().to_path_buf(),
-            )),
         };
         (state, tmp)
     }

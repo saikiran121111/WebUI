@@ -12,7 +12,7 @@
 //! across chunks". Therefore:
 //!
 //! - the transport paths ([`super::forward`]) are raw byte passthrough;
-//! - the audit-loop relays ([`super::browser_loop::ToolStreamRelay`] ⇔ TS
+//! - the audit-loop relays ([`super::web_loop::ToolStreamRelay`] ⇔ TS
 //!   `lib/chat/web-tool-loop.ts`) feed the `delta.content` string of an
 //!   ALREADY-PARSED frame through this splitter;
 //! - think text is ROUTED to the reasoning channel, never deleted; an
@@ -216,7 +216,11 @@ impl ThinkFieldSplitter {
             // Mid-line (the line is already known not to open or close a
             // fence — transitions are only possible at a line start).
             if self.fence.is_some() {
-                let stop = if terminated { nl.unwrap() + 1 } else { text.len() };
+                let stop = if terminated {
+                    nl.unwrap() + 1
+                } else {
+                    text.len()
+                };
                 emit(&mut out, self.in_think, &text[i..stop]);
                 i = stop;
                 self.at_line_start = terminated;
@@ -754,7 +758,11 @@ mod tests {
     fn every_char_cut_of_a_fenced_text_routes_identically() {
         let whole = feed_all(&[FENCED]);
         for (cut, _) in FENCED.char_indices().skip(1) {
-            assert_eq!(feed_all(&[&FENCED[..cut], &FENCED[cut..]]), whole, "cut={cut}");
+            assert_eq!(
+                feed_all(&[&FENCED[..cut], &FENCED[cut..]]),
+                whole,
+                "cut={cut}"
+            );
         }
         let chars: Vec<String> = FENCED.chars().map(|c| c.to_string()).collect();
         let refs: Vec<&str> = chars.iter().map(String::as_str).collect();
@@ -922,7 +930,10 @@ mod tests {
         let out = feed_all(&[text]);
         // The fence keeps its quoted contents verbatim; the live tag AFTER the
         // fence closes still routes (fixing the loss must not swallow it).
-        assert_eq!(out.content, "para\n\n> ```py\n> <think>lit</think>\n> ```\n\nafter end");
+        assert_eq!(
+            out.content,
+            "para\n\n> ```py\n> <think>lit</think>\n> ```\n\nafter end"
+        );
         assert_eq!(out.reasoning, "real");
     }
 

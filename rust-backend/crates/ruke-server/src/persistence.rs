@@ -190,12 +190,7 @@ impl ConversationStore {
     fn doc_updated_at(json: &str) -> i64 {
         serde_json::from_str::<Value>(json)
             .ok()
-            .and_then(|v| {
-                v.get("meta")?
-                    .get("updatedAt")?
-                    .as_f64()
-                    .map(|f| f as i64)
-            })
+            .and_then(|v| v.get("meta")?.get("updatedAt")?.as_f64().map(|f| f as i64))
             .unwrap_or(0)
     }
 
@@ -391,7 +386,11 @@ mod tests {
         );
         let fresh = format!("{{\"meta\":{{\"updatedAt\":{}}}}}", base + 500);
         s.save_at("conv_y", &fresh, base + 6000).unwrap();
-        assert_eq!(s.get("conv_y").unwrap(), fresh, "newer content recreates legitimately");
+        assert_eq!(
+            s.get("conv_y").unwrap(),
+            fresh,
+            "newer content recreates legitimately"
+        );
     }
 
     #[test]
@@ -402,10 +401,10 @@ mod tests {
         s.save("conv_o", "{\"meta\":{\"updatedAt\":500}}").unwrap(); // late, stale
         assert_eq!(s.get("conv_o").unwrap(), "{\"meta\":{\"updatedAt\":1000}}");
         // Equal timestamps are the same revision (title merge rides it): writes.
-        s.save("conv_o", "{\"meta\":{\"updatedAt\":1000,\"title\":\"t2\"}}").unwrap();
+        s.save("conv_o", "{\"meta\":{\"updatedAt\":1000,\"title\":\"t2\"}}")
+            .unwrap();
         assert!(s.get("conv_o").unwrap().contains("\"t2\""));
     }
-
 
     #[test]
     fn list_reads_raw_names_then_restats_sanitized_path() {

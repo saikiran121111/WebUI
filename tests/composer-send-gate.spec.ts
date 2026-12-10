@@ -13,9 +13,10 @@
  *   completion, B10), never a queue.
  *
  * Fixture: doc-a.pdf (3.3 MB, server-side pdf.js read — a real multi-second
- * processing window with NO exclusive handoff, keeping the row off the model
- * slot until the ONE send). After the send is counted, the turn is stopped:
- * the row grades the GATE, not the answer.
+ * processing window (2026-12-10: the handoff-lease machinery left with the
+ * media/Python backend, so there is no exclusive handoff grant to wait on),
+ * keeping the row off the model slot until the ONE send). After the send is
+ * counted, the turn is stopped: the row grades the GATE, not the answer.
  */
 import { test, expect } from "@playwright/test";
 import fs from "node:fs";

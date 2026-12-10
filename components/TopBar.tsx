@@ -1,10 +1,6 @@
 "use client";
 import type { ReactNode } from "react";
-import { PanelLeft, Globe } from "lucide-react";
-import { cn } from "../lib/utils";
-import {
-  useBrowserState, openBrowserPanel, closeBrowserPanel,
-} from "../lib/browser-client/browserStore";
+import { PanelLeft } from "lucide-react";
 import "../styles/topbar.css";
 
 interface TopBarProps {
@@ -16,32 +12,22 @@ interface TopBarProps {
   settings: ReactNode;
   /** The turn progress chip (ProgressChip), hosted by the page. */
   progress?: ReactNode;
-  /** Conversation whose Browser Panel this toggle opens (matches the
-   *  chat-send `browser_session` marker: active id, or "default" on a
-   *  fresh chat). */
-  browserConversation?: string | null;
 }
 
 /**
  * RUKE workspace top bar — V7 migration (styles/topbar.css): a slim
  * transparent in-flow bar above the chat. Left: the desktop collapse exit,
  * the ≤800px drawer toggle, and the "Local workspace" crumb. Right: the
- * real controls only — browser panel toggle and progress chip. The
+ * real controls only — the progress chip and the settings host. The
  * SettingsMenu modal is hosted here but renders no trigger (the sidebar
  * account gear opens it; topbar gear removed 2026-12-09).
  * The prototype's inert Back/Forward arrows and History/Plugins pills are
  * dropped (V7 has no such buttons; both were disabled placeholders).
+ * (2026-12-09: the Browser Panel toggle left with the browser feature.)
  */
 export default function TopBar({
-  onToggleSidebar, onExpandSidebar, settings, progress, browserConversation,
+  onToggleSidebar, onExpandSidebar, settings, progress,
 }: TopBarProps) {
-  // Browser Use: the human-facing entry to the Browser Panel. Opening the
-  // panel ARMS the next send (`browser_armed`) — per the user rescope
-  // (2026-11-07) this toggle IS the human's explicit "open browser"
-  // action; the server combines it with the task-scope fold and the
-  // turn's own words (task_scope::browser_activates) to decide whether
-  // the engine runs. Plain web search never opens the panel by itself.
-  const { open: browserOpen } = useBrowserState();
   return (
     <header data-testid="topbar" className="topbar">
       {/* ── Left: sidebar controls + workspace crumb ─────────────────── */}
@@ -74,20 +60,8 @@ export default function TopBar({
 
       <div className="top-spacer" />
 
-      {/* ── Right: browser panel toggle / progress chip / settings ───── */}
+      {/* ── Right: progress chip / settings ───────────────────────────── */}
       <div className="top-actions">
-        <button
-          onClick={() =>
-            browserOpen
-              ? closeBrowserPanel()
-              : openBrowserPanel(browserConversation ?? "default")
-          }
-          className={cn("icon-btn", browserOpen && "is-open")}
-          aria-label={browserOpen ? "Close browser panel" : "Open browser panel"}
-          title="Browser panel"
-        >
-          <Globe className="ui-icon" />
-        </button>
         {progress}
         {settings}
       </div>

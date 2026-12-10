@@ -33,8 +33,7 @@
 //!   by-product of its depth verdict). Step 6 only decides AVAILABILITY:
 //!   the model-facing web tool loop (`chat/web_loop.rs` ⇔ TS
 //!   `lib/chat/web-tool-loop.ts`) arms on every turn unless an explicit
-//!   exclusion fires — `WEB_SEARCH_GATE_DISABLED` (the kill switch), an
-//!   OPERATE browser turn (the browser loop owns that turn's tools), or
+//!   exclusion fires — `WEB_SEARCH_GATE_DISABLED` (the kill switch), or
 //!   the Next bridge being unconfigured (honest degradation: no web tools,
 //!   never a Rust-side fallback — the rollback law). `web_depth` carries
 //!   the verdict as the FIXED "standard" depth; the model itself decides
@@ -50,8 +49,6 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use tracing::Span;
 
-use ruke_attach::audio_reread::FreshAsrInspector;
-use ruke_attach::reread::RegionInspector;
 use ruke_attach::{build_attachment_turn, collect_attachment_refs, Cancelled, NotesLlm};
 use ruke_contracts::decision::DecisionEnvelope;
 use ruke_contracts::stages::{CitationMap, ResearchMeta, StageEvent};
@@ -108,18 +105,12 @@ pub async fn run_turn_pipeline(
     // P1 clock grounding: the client's IANA zone captured (and stripped
     // from the payload) by the handler — ⇔ TS `opts.turnTimezone`.
     turn_timezone: Option<&str>,
-    // Task-scope audit (brief #2/#3) + user rescope (2026-11-07):
-    // Some((conversation, turn, armed)) whenever the request carried the
-    // `browser_session` marker (conversation identity — sent on EVERY
-    // chat send). `armed` is the Browser-Panel-open signal (the human's
-    // TopBar toggle = the explicit "open browser" action). Marker +
-    // armed-or-explicit-words + an OPERATE fold makes this a browser
-    // turn (`task_scope::browser_activates`), and the general research
-    // gate is then SKIPPED: the browser turn resolves its destination
-    // itself (browser_loop bounded discovery), never behind a blind
-    // fan-out. An OPERATE sentence with no browser request keeps the
-    // research path — the interactive browser never rides web search.
-    browser: Option<(String, String, bool)>,
+    // WS05 (2026-12-09): the plain `conversation_id` the handler captured
+    // from the POST before stripping it (identity sent on EVERY chat
+    // send) — it scopes the F07 shown ledger. The interactive browser
+    // left with the panel, so there is no arming signal and no
+    // browser-routed turn anymore.
+    conversation: Option<&str>,
     span: &Span,
 ) -> PipelineOutcome {
     let mut outcome = PipelineOutcome::default();
@@ -164,7 +155,7 @@ pub async fn run_turn_pipeline(
     // lands BEFORE the current user turn whether or not a skill block fired
     // (F08: the unconditional `last_user_idx + 1` was off by one on every
     // no-skill turn; fixture 05 recorded that behavior and was re-recorded).
-    // The retrieval call itself stays unconditional: 
+    // The retrieval call itself stays unconditional:
     // exactly like the TS oracle — it fast-returns 0 there.
     let att_ids: Vec<String> = payload
         .get("messages")
@@ -197,22 +188,6 @@ pub async fn run_turn_pipeline(
                 // F08: resolve the CURRENT position of the user turn (any
                 // injected system block above it shifts the entry-time index).
                 let att_turn_idx = resolve_turn_index(messages, last_user_idx);
-                // F152: the targeted-reread transport. The decision, region
-                // resolution and durability law live in ruke-attach; this is
-                // only the scoped documents.parse call (⇔ TS reader seam in
-                // lib/server/attachindex/reread.ts). Every fault resolves to
-                // zero frames — the cached evidence stands.
-                let region_inspector = crate::chat::reread::MlRegionInspector;
-                // F153 item 3: the bounded fresh audio read transport. The
-                // decision, geometry and durability law live in ruke-attach
-                // (audio_reread.rs ⇔ audio-reread.ts); this is only the
-                // scoped speech.asr call (⇔ TS makeFreshAsrReader seam).
-                let audio_reader = crate::chat::audio::MlAudioReader;
-                // F153 item 4: the on-demand visual seek transport. The
-                // decision, geometry and durability law live in
-                // ruke-attach (frame_seek.rs ⇔ frame-seek.ts); this is only
-                // the scoped video.frame_ocr call (⇔ TS makeFrameSeeker).
-                let frame_seeker = crate::chat::frame_seek::MlFrameSeeker;
                 build_attachment_turn(
                     messages,
                     att_turn_idx,
@@ -223,13 +198,10 @@ pub async fn run_turn_pipeline(
                     &llm,
                     token,
                     // F07: the shown ledger is scoped to the conversation. The
-                    // `browser_session` marker is the only conversation identity
-                    // the Rust request carries (it rides EVERY chat send), so
-                    // turns without it keep the bare v1 attachment key.
-                    browser.as_ref().map(|b| b.0.as_str()),
-                    Some(&region_inspector as &dyn RegionInspector),
-                    Some(&audio_reader as &dyn FreshAsrInspector),
-                    Some(&frame_seeker as &dyn ruke_attach::frame_seek::FrameSeeker),
+                    // `conversation_id` marker is the only conversation
+                    // identity the Rust request carries (it rides EVERY chat
+                    // send), so turns without it keep the bare v1 key.
+                    conversation,
                 )
                 .await
             }
@@ -298,22 +270,10 @@ pub async fn run_turn_pipeline(
     let turn_scope = crate::task_scope::fold_task_scope(&scope_prompts);
     outcome.turn_scope = Some(turn_scope.clone());
 
-    // Task-scope audit (brief #2/#3) ordering law + user rescope
-    // (2026-11-07): the browser marker COMBINED with an OPERATE fold AND
-    // the human's request — the panel OPEN at send time (`armed`, the
-    // TopBar toggle IS the "open browser" action) or the turn's own
-    // words naming the harness browser — makes this a browser turn
-    // (`task_scope::browser_activates`), and for a browser turn the
-    // general research fan-out is SKIPPED entirely: an activated
-    // operational turn resolves its destination through bounded
-    // discovery inside the browser loop, never by paying for a blind
-    // web-research pass against an unknown site first. Any OTHER turn —
-    // including an OPERATE fold with the panel closed and no instrument
-    // words (the "Find apartments to rent in Tallinn" family) — keeps
-    // the research path (with the scope enforced through the gate ctx).
-    let browser_armed = browser.as_ref().is_some_and(|b| b.2);
-    let browser_turn = browser.is_some()
-        && crate::task_scope::browser_activates(&turn_scope, question, browser_armed);
+    // 2026-12-09: the interactive browser left, so the browser-turn
+    // conjunction (`task_scope::browser_activates`) is gone — every turn
+    // keeps the research path, with the scope enforced through the
+    // gate ctx.
 
     // ---- 6) research availability (repair 2026-11-05, brief §2/§4) ----
     // THE MODEL DECIDES: no gate, no prefetched bundle, and no auxiliary
@@ -322,21 +282,13 @@ pub async fn run_turn_pipeline(
     // unless one of the explicit exclusion laws fires:
     //   • WEB_SEARCH_GATE_DISABLED — the deployment kill switch (⇔ TS
     //     `gateDisabledByEnv()`; the only surviving non-model verdict);
-    //   • an OPERATE browser turn — the browser loop owns that turn's tool
-    //     surface (task-scope ordering law, brief #2);
     //   • the Next bridge is not configured — honest degradation: there is
     //     no Rust-side research engine (rollback law), so the turn runs as
     //     a plain forward and the warn below is the whole story.
     // No slot is claimed here: this step touches no inference and no
     // network — the web tool loop claims its own slot when it runs.
-    let research_enabled = !browser_turn && !gate_disabled_by_env() && state.next_search.is_some();
-    if browser_turn {
-        tracing::info!(
-            parent: span,
-            prompt = %js_slice_head(question, 60),
-            "general web tools skipped: operational task scope — the browser turn owns the site-bound work"
-        );
-    } else if gate_disabled_by_env() {
+    let research_enabled = !gate_disabled_by_env() && state.next_search.is_some();
+    if gate_disabled_by_env() {
         tracing::info!(
             parent: span,
             prompt = %js_slice_head(question, 60),
@@ -364,11 +316,7 @@ pub async fn run_turn_pipeline(
         // AFTER the step-4 skill / step-5 evidence blocks), clock immediately
         // before the user turn. ⇔ TS route step 7.
         let block_idx = resolve_turn_index(messages, last_user_idx);
-        inject_system_before(
-            messages,
-            block_idx,
-            policy::RESPONSE_POLICY.to_string(),
-        );
+        inject_system_before(messages, block_idx, policy::RESPONSE_POLICY.to_string());
         let block = clock::build_clock_block(turn_timezone, turn_now);
         inject_system_before(messages, block_idx + 1, block);
     }
@@ -396,6 +344,7 @@ pub async fn pump_progress(
     state: AppState,
     mut payload: Value,
     env: DecisionEnvelope,
+    decision_mode: String,
     decision_ms: u64,
     used_skill: Option<String>,
     model: String,
@@ -405,27 +354,24 @@ pub async fn pump_progress(
     history: Vec<Value>,
     span: Span,
     token: CancellationToken,
-    // Some((conversation, turn, armed)) whenever the client sent the
-    // `browser_session` marker (conversation identity — presence alone
-    // does NOT route; task-scope audit brief #2). `armed` is the
-    // Browser-Panel-open signal from the client (user rescope
-    // 2026-11-07). The browser tool loop runs only when
-    // `task_scope::browser_activates` agrees — OPERATE fold AND
-    // (panel-armed OR the words naming the harness browser); every
-    // other turn takes the research/plain path. (handler computes this
-    // before stripping the markers).
-    browser: Option<(String, String, bool)>,
+    // WS05 (2026-12-09): the plain `conversation_id` the handler captured
+    // from the POST before stripping the key (identity sent on EVERY chat
+    // send; presence alone never routes). It scopes the F07 shown ledger
+    // and the search journal. The interactive browser left with the
+    // panel, so there is no arming signal and no browser tool loop.
+    conversation: Option<String>,
     // P1 clock grounding: handler-captured IANA zone (already stripped
-    // from the payload there) — threaded to the pipeline like `browser`.
+    // from the payload there) — threaded to the pipeline like
+    // `conversation`.
     turn_timezone: Option<String>,
     mut ch: ProgressChannel,
 ) {
-    let decision_mode = env.active_mode.as_str();
+    let decision_mode = decision_mode.as_str();
 
     // First frame: the routing wait the client has been measuring since
     // send(), reported with its REAL elapsed ms.
     let mut ev = StageEvent::new("decision_done");
-    ev.mode = Some(env.active_mode);
+    ev.mode = Some(decision_mode.to_string());
     ev.ms = Some(decision_ms);
     ch.stage(&ev).await;
 
@@ -443,11 +389,7 @@ pub async fn pump_progress(
         Some(&mut ch),
         &model,
         turn_timezone.as_deref(),
-        // Brief #2 + user rescope: the marker identity + the arming
-        // signal feed the ordering law (the routing conjunction is
-        // re-checked at the arms below against the fold — one fold, one
-        // truth).
-        browser.clone(),
+        conversation.as_deref(),
         &span,
     )
     .await;
@@ -472,89 +414,54 @@ pub async fn pump_progress(
     // catch arms do), and `forward_into` performs its own `ch.fail` for
     // every upstream failure — so no synthetic frame is needed here.
     //
-    // Browser-ROUTED turns (the full `browser_activates` conjunction —
-    // see below) take the browser tool-loop path with the SAME stripped
-    // payload.
     // Repair (brief §2/§4): the model-facing web tool loop (web_loop.rs ⇔
-    // TS web-tool-loop.ts) arms on every OTHER turn that carries no
+    // TS web-tool-loop.ts) arms on every turn that carries no
     // client-supplied `tools` — `web_depth` is the pipeline's FIXED
-    // availability verdict, not a gate output. A browser-routed turn keeps
-    // priority, and a client passthrough `tools` array is never
-    // overwritten (client-provided schemas alone never authorize
-    // execution — they only keep the Browser Panel passthrough intact).
-    //
-    // Brief #2 + user rescope (2026-11-07): the routing conjunction
-    // completes HERE against the ONE fold the pipeline already made — no
-    // second derivation anywhere. The browser loop runs only when marker
-    // presence, an Operate fold, AND the human's request agree (panel
-    // armed at send, or the turn's words naming the harness browser).
-    // An OPERATE marker turn WITHOUT the request — the plain
-    // "rent apartments in Tallinn" family — falls through to the web
-    // tool loop: the interactive browser NEVER rides a web search.
-    // `turn_scope` moves into whichever tool loop runs.
+    // availability verdict, not a gate output. A client passthrough
+    // `tools` array is never overwritten (client-provided schemas alone
+    // never authorize execution).
+    // 2026-12-09: the browser-routed path left with the interactive
+    // browser, so the ordering conjunction is gone — `turn_scope` moves
+    // into the web loop, and every other turn takes the plain forward.
     let turn_scope = outcome.turn_scope.take();
-    let browser_armed = browser.as_ref().is_some_and(|b| b.2);
-    let browser_take = browser.is_some()
-        && turn_scope
-            .as_ref()
-            .is_some_and(|s| crate::task_scope::browser_activates(s, &question, browser_armed));
-    let web_tools = !browser_take && outcome.web_depth.is_some() && payload.get("tools").is_none();
-    match browser {
-        Some((session_id, turn_id, _armed)) if browser_take => {
-            crate::chat::browser_loop::run_tool_loop(
-                &state,
-                payload,
-                last_user_idx,
-                &model,
-                &span,
-                &token,
-                &mut ch,
-                session_id,
-                turn_id,
-                turn_scope,
+    let web_tools = outcome.web_depth.is_some() && payload.get("tools").is_none();
+    if web_tools {
+        let depth = outcome
+            .web_depth
+            .take()
+            .expect("web_tools arm implies a depth");
+        // Repair (brief §5): the loop starts with ZERO prefetched
+        // evidence — no citation map, no gate meta, no surfaces. The
+        // create RPC rehydrates this conversation's journaled prior
+        // evidence and merges its citations into the loop's map.
+        // Conversation identity ⇔ TS `opts.conversationId/currentDate`:
+        // the captured `conversation_id` (absent ⇒ no journaling) plus
+        // the session-zone date at the turn instant.
+        let journal = conversation.map(|c| {
+            (
+                c,
+                clock::session_date_string(turn_timezone.as_deref(), chrono::Utc::now()),
             )
-            .await;
-        }
-        _ if web_tools => {
-            let depth = outcome
-                .web_depth
-                .take()
-                .expect("web_tools arm implies a depth");
-            // Repair (brief §5): the loop starts with ZERO prefetched
-            // evidence — no citation map, no gate meta, no surfaces. The
-            // create RPC rehydrates this conversation's journaled prior
-            // evidence and merges its citations into the loop's map.
-            // Conversation identity ⇔ TS `opts.conversationId/currentDate`:
-            // the marker's conversation half (absent marker ⇒ no
-            // journaling) plus the session-zone date at the turn instant.
-            let conversation = browser.as_ref().map(|b| {
-                (
-                    b.0.clone(),
-                    clock::session_date_string(turn_timezone.as_deref(), chrono::Utc::now()),
-                )
-            });
-            crate::chat::web_loop::run_web_tool_loop(
-                &state,
-                payload,
-                last_user_idx,
-                &model,
-                depth,
-                &question,
-                // The SAME fold the pipeline hoisted — one contract per
-                // turn (brief #6: failure and recovery paths never
-                // re-widen it).
-                turn_scope,
-                conversation,
-                &span,
-                &token,
-                &mut ch,
-            )
-            .await;
-        }
-        _ => {
-            forward::forward_into(&state, body, decision_mode, &model, &span, &token, &mut ch)
-                .await;
-        }
+        });
+        crate::chat::web_loop::run_web_tool_loop(
+            &state,
+            payload,
+            last_user_idx,
+            &model,
+            depth,
+            &question,
+            // The SAME fold the pipeline hoisted — one contract per
+            // turn (brief #6: failure and recovery paths never
+            // re-widen it).
+            turn_scope,
+            journal,
+            &span,
+            &token,
+            &mut ch,
+        )
+        .await;
+    } else {
+        forward::forward_into(&state, body, decision_mode, &model, &span, &token, &mut ch).await;
     }
 }
 
@@ -578,9 +485,7 @@ pub async fn pump_progress(
 /// injections: only injected SYSTEM blocks can sit at or after `last_user_idx`.
 pub(crate) fn resolve_turn_index(messages: &[Value], last_user_idx: usize) -> usize {
     let mut i = last_user_idx;
-    while i < messages.len()
-        && messages[i].get("role").and_then(Value::as_str) == Some("system")
-    {
+    while i < messages.len() && messages[i].get("role").and_then(Value::as_str) == Some("system") {
         i += 1;
     }
     i
@@ -633,9 +538,20 @@ mod tests {
         let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
         assert_eq!(
             roles,
-            vec!["user", "assistant", "system", "system", "system", "system", "user"]
+            vec![
+                "user",
+                "assistant",
+                "system",
+                "system",
+                "system",
+                "system",
+                "user"
+            ]
         );
-        assert_eq!(msgs[4]["content"].as_str().unwrap(), policy::RESPONSE_POLICY);
+        assert_eq!(
+            msgs[4]["content"].as_str().unwrap(),
+            policy::RESPONSE_POLICY
+        );
     }
 
     #[test]

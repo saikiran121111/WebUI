@@ -21,28 +21,20 @@ export interface ChatRequest {
    */
   purpose?: "compact";
   /**
-   * Browser Use transport markers (task-scope audit brief #2 + user
-   * rescope 2026-11-07): `browser_session` = the conversation id for
-   * EVERY chat send — presence alone does NOT route the turn; it is
-   * research-journal/panel IDENTITY only. `browser_armed` = true ONLY
-   * while the Browser Panel is OPEN at send time (the TopBar toggle IS
-   * the human's explicit "open browser" action). The Rust chat route
-   * combines both with the server-owned task-scope contract via
-   * task_scope::browser_activates (Operate intent ∧ (armed ∨ the turn's
-   * words naming the harness browser) ⇒ browser tool loop; everything
-   * else ⇒ the scope-enforced research path or plain forwarding) and
-   * strips BOTH before forwarding — they never reach upstream. Browser
-   * turns are streaming-path only; compaction/fence-repair never set
-   * them.
+   * 2026-12-09: `conversation_id` replaces `browser_session` as the
+   * neutral conversation identity on EVERY chat send — presence alone
+   * does NOT route the turn; it is research-journal and attachment
+   * IDENTITY only. The server consumes the key before forwarding and
+   * strips it — it never reaches upstream. Compaction calls never set
+   * it (their own path).
    */
-  browser_session?: string;
-  browser_armed?: boolean;
+  conversation_id?: string;
   /**
    * P1 clock grounding: the browser's IANA zone —
    * `Intl.DateTimeFormat().resolvedOptions().timeZone`. The chat route uses
    * it for the per-turn <runtime_clock> block (session-local time for the
    * user who is asking) and deletes the key before forwarding, like
-   * browser_session — it never reaches upstream.
+   * conversation_id — it never reaches upstream.
    */
   timezone?: string;
 }

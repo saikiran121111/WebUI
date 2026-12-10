@@ -140,9 +140,9 @@ describe("golden: chat core", () => {
       scenario: "normal streaming chat (no attachments, no web)",
       semantics:
         "Progress path: early-open SSE 200, base streaming headers + x-decision-mode; first frame " +
-        "decision_done, then the UNNAMED 'skill' stage frame (D-070, 2026-11-20: standard_chat carries " +
-        "the fence-catalogue block, so block bytes > 0 on every turn; it names nothing — core-tier " +
-        "invisibility); raw upstream bytes forwarded scrubbed; route NEVER appends [DONE] itself. " +
+        "decision_done — 2026-12-09: the core-tier catalogue block is retired, so NO 'skill' stage " +
+        "frame rides any plain turn; raw upstream bytes forwarded scrubbed; route NEVER appends " +
+        "[DONE] itself. " +
         "Upstream data frames inside the body are byte-stable; only the stage frame's ms digits vary, " +
         "so the body is stored ms-normalized.",
       comparison: "structural",
@@ -207,9 +207,10 @@ describe("golden: chat core", () => {
       rel: "chat/04b-minimal-empty-user-turn.json",
       scenario: "single empty user turn",
       semantics:
-        "Empty last-user text -> getDecision('') -> in-process fallback envelope (standard_chat; since " +
-        "D-070 the catalogue block rides EVERY turn, so this turn is no longer skill-block-less) -> " +
-        "progress path (stream absent !== false) with decision_done frame.",
+        "Empty last-user text -> getDecisionSync('') -> in-process standard envelope " +
+        "(standard_chat; 2026-12-09: empty input routes like any other turn — there is no " +
+        "empty-to-fallback branch) -> progress path (stream absent !== false) with the " +
+        "decision_done frame and NO skill frame.",
       comparison: "structural",
       rawBody: JSON.stringify({ messages: [{ role: "user", content: "" }] }),
       upstream: [SSE_STD],
@@ -262,9 +263,9 @@ describe("golden: chat core", () => {
       scenario: "client-pinned decision_mode (repair passthrough, legacy path)",
       semantics:
         "decision_mode removed from the forwarded payload; envelope = passthroughEnvelope " +
-        "(decided_by repair-passthrough, confidence 1, stripped_prompt verbatim); x-decision-mode: chart. " +
-        "For 'chart' MODE_SKILL is null but MODE_CONTRACTS[chart] exists -> a decision_skill block with " +
-        "ONLY the mode contract is injected (no core_skill).",
+        "(decided_by repair-passthrough, confidence 1, stripped_prompt verbatim); x-decision-mode " +
+        "carries the RAW pinned string 'chart'. 2026-12-09: the artifact modes are gone, so " +
+        "MODE_SKILL/MODE_CONTRACTS name nothing for 'chart' — NO decision_skill block is injected.",
       comparison: "byte-exact",
       rawBody: raw,
       upstream: [SSE_STD],
@@ -273,8 +274,8 @@ describe("golden: chat core", () => {
       rel: "chat/06b-decision-mode-progress.json",
       scenario: "client-pinned decision_mode (repair passthrough, progress path)",
       semantics:
-        "Same envelope on the progress path: decision_done{mode:chart} then a nameless skill frame " +
-        "(skill block bytes > 0, core-tier invisibility) then web_meta-less upstream bytes.",
+        "Same envelope on the progress path: decision_done{mode:chart} then web_meta-less upstream " +
+        "bytes (2026-12-09: no skill frame rides — the catalogue block is retired).",
       comparison: "structural",
       rawBody: JSON.stringify({
         decision_mode: "chart",
@@ -296,12 +297,12 @@ describe("golden: chat core", () => {
     const res = await POST(req);
     const reader = res.body!.getReader();
     const dec = new TextDecoder();
-    // D-070 (2026-11-20): a decision_skill block now rides EVERY turn, so the
-    // local progress frames no longer prove the upstream call started — with
-    // the old fixed 2 reads both were satisfied by decision_done + skill and
-    // ac.abort() landed BEFORE the upstream fetch. Read until the forwarded
-    // partial byte appears (the same law as the Rust golden replay, which
-    // reads to "data: partial"), so the abort genuinely fires mid-stream.
+    // The local progress frames (decision_done alone since 2026-12-09) do
+    // not prove the upstream call started — with the old fixed 2 reads they
+    // were satisfied before the fetch and ac.abort() landed too early. Read
+    // until the forwarded partial byte appears (the same law as the Rust
+    // golden replay, which reads to "data: partial"), so the abort genuinely
+    // fires mid-stream.
     let collected = "";
     for (let reads = 0; !collected.includes("data: partial") && reads < 16; reads++) {
       const r = await reader.read();

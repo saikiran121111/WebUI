@@ -66,7 +66,7 @@ export function sniffMagic(head: Buffer): Sniffed | null {
   }
   // F78-A: UTF-16LE/UTF-32LE text begins FF FE — byte-identical to an MP3
   // frame-sync pair — and large BOM'd text (> the browser's inline limit) was
-  // "strong audio", fed to ffmpeg and lost. The BOM table is SHARED with
+  // classified "strong audio" and lost. The BOM table is SHARED with
   // decodeText so detection and decoding can never disagree. Text BOMs are
   // never media; the text branch decodes them correctly.
   if (detectBom(head)) return null;

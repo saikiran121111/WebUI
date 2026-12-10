@@ -124,12 +124,6 @@ pub fn test_state(upstream: Option<(&str, &str)>) -> (AppState, TempDir) {
         // No loopback bridge in integration tests: research/discovery
         // short-circuit honestly (never touch the network).
         next_search: None,
-        // Shape parity again: BrowserRuntime is lazy (boots nothing), and
-        // replay never issues a browser command — its root is the temp dir
-        // so no profile dir is ever created beside the real repo.
-        browser: Arc::new(ruke_browser::engine::BrowserRuntime::new(
-            tmp.path().to_path_buf(),
-        )),
     };
     if let Some((url, key)) = upstream {
         state.settings.set_upstream_override(url, key);

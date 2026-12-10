@@ -142,7 +142,6 @@ impl ProgressChannel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ruke_contracts::decision::RendererMode;
 
     /// Reads until the channel closes — callers must `drop(ch)` first so
     /// the sender half actually closes (else `recv` waits forever).
@@ -159,7 +158,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(8);
         let mut ch = ProgressChannel::new(tx);
         let mut e = StageEvent::new("decision_done");
-        e.mode = Some(RendererMode::StandardChat);
+        e.mode = Some("standard_chat".into());
         e.ms = Some(7);
         ch.stage(&e).await;
         ch.close();

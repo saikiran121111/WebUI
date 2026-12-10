@@ -1,8 +1,8 @@
 //! web_loop.rs — model-facing web research loop
 //! (⇔ TS `lib/chat/web-tool-loop.ts`). Repair (brief 2026-11-05): THE
 //! MODEL DECIDES — `run_turn_pipeline` arms this loop on every turn (fixed
-//! "standard" depth) unless the kill switch, an OPERATE browser turn, or a
-//! missing bridge excludes it, AND the client is not already driving the
+//! "standard" depth) unless the kill switch or a missing bridge excludes
+//! it, AND the client is not already driving the
 //! payload with its own `tools` passthrough. `pump_progress` streams the
 //! turn through HERE instead of the plain `forward::forward_into`. There
 //! is NO prefetched evidence bundle: the loop starts empty and the create
@@ -22,8 +22,8 @@
 //! `arguments` crosses as the raw model string (⇒ TS `argsRaw`). One
 //! search owner per turn, one budget, one citation sequence.
 //!
-//! The transport shape mirrors the browser tool loop (`browser_loop.rs`)
-//! — this twin is read-only research:
+//! The transport shape mirrors the retired browser tool loop
+//! (2026-12-09) — this twin is read-only research:
 //! - the model gets the tool array + guidance block RETURNED BY THE
 //!   CREATE RPC, injected in the same slot the skill block uses (before
 //!   the last user turn);
@@ -33,9 +33,10 @@
 //!   round's `data: [DONE]` is swallowed when that round ended in
 //!   `finish_reason: "tool_calls"` — each round is a fresh upstream request
 //!   and only the FINAL round's `[DONE]` may reach the client (the frozen
-//!   single-`[DONE]` SSE grammar stays intact). This reuses the browser
-//!   loop's [`ToolStreamRelay`] and [`tool_content`] verbatim
-//!   (`pub(crate)` visibility instead of a second copy);
+//!   single-`[DONE]` SSE grammar stays intact). The round's
+//!   [`ToolStreamRelay`] and [`tool_content`] helpers live in this file
+//!   (2026-12-09: the interactive browser loop left, so the shared
+//!   relay is owned here);
 //! - the busy inference slot is taken for the WHOLE loop (Rule 5 — the
 //!   rounds are sequential so no second request ever competes);
 //! - tool results are the RPC envelope JSON (structured failures, budget
@@ -83,7 +84,7 @@
 //!   prepend the ledger-computed R3 check line when warranted, in place,
 //!   via the one revise frame. ⇔ TS web-tool-loop.ts completion branch.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
 use serde_json::{json, Value};
@@ -99,9 +100,239 @@ use ruke_attach::collect_attachment_refs;
 use ruke_skills::lazy::inject_system_before;
 
 use crate::chat::answer_release::{answer_issues, audit_research_answer, diagnose_research_answer};
-use crate::chat::browser_loop::{tool_content, ToolStreamRelay};
+use crate::chat::scrubber::ThinkFieldSplitter;
 use crate::chat::{error, next_search, next_search::BridgeError, sse::ProgressChannel};
 use crate::AppState;
+
+/// Accumulates one streamed tool-call fragment (`id`/`name`/`arguments`
+/// arrive across deltas).
+#[derive(Default)]
+pub(crate) struct CallAcc {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) arguments: String,
+}
+
+/// Assembles one round's upstream SSE stream: forwards complete frames
+/// verbatim, accumulates assistant text + tool-call fragments, and
+/// decides which `data: [DONE]` frames reach the client.
+pub(crate) struct ToolStreamRelay {
+    buf: Vec<u8>,
+    /// Audit copy of the round's ANSWER text: `delta.content` routed
+    /// through the field splitter, so `<think>` text lands in `reasoning`
+    /// — never in the answer, never deleted (2026-11-13 brief §2). This
+    /// copy is what the release audit revises; the client's own splitter
+    /// does the identical routing for display, keeping UTF-16 revise
+    /// offsets aligned.
+    pub content: String,
+    /// Audit copy of the round's reasoning text (`<think>` blocks found
+    /// inside `delta.content`). Kept server-side for honesty (the text
+    /// exists, nothing was dropped); the client sees it on its reasoning
+    /// channel from the RAW frames.
+    pub reasoning: String,
+    /// Stateful per-round `<think>` field splitter ⇔ the client's
+    /// connection-scoped `createThinkSplitter` (lib/stream/thinkTags.ts).
+    think: ThinkFieldSplitter,
+    pub calls: BTreeMap<usize, CallAcc>,
+    pub finish: Option<String>,
+    /// OpenAI-style `usage` from the round's final frame (arrives with
+    /// empty/absent `choices`, hence captured before that guard).
+    pub usage: Option<Value>,
+    /// llama.cpp-style `timings` (prompt_n = tokens RE-EVALUATED this
+    /// call — the direct read on KV-prefix reuse).
+    pub timings: Option<Value>,
+    /// Whether a `data: [DONE]` frame from this round actually REACHED the
+    /// client. A `tool_calls` round swallows its own sentinel (the next
+    /// round owns it), so the loop has to know whether anything is still
+    /// owed a terminal frame before it ends the stream — the grammar
+    /// repair behind `ProgressChannel::ensure_terminal_done` (finding 3).
+    pub done_forwarded: bool,
+}
+
+impl Default for ToolStreamRelay {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ToolStreamRelay {
+    pub(crate) fn new() -> Self {
+        Self {
+            buf: Vec::new(),
+            content: String::new(),
+            reasoning: String::new(),
+            think: ThinkFieldSplitter::default(),
+            calls: BTreeMap::new(),
+            finish: None,
+            usage: None,
+            timings: None,
+            done_forwarded: false,
+        }
+    }
+
+    /// Feed RAW upstream bytes; returns the byte pieces that may go
+    /// to the client (complete frames minus a swallowed `[DONE]`).
+    pub(crate) fn feed(&mut self, bytes: &[u8]) -> Vec<Vec<u8>> {
+        self.buf.extend_from_slice(bytes);
+        let mut out = Vec::new();
+        while let Some(pos) = find_frame_end(&self.buf) {
+            // `frame` = everything up to AND including the "\n\n".
+            let frame: Vec<u8> = self.buf.drain(..pos).collect();
+            if self.accept_frame(&frame) {
+                out.push(frame);
+            }
+        }
+        out
+    }
+
+    /// Process a single complete SSE frame; returns false to swallow it.
+    fn accept_frame(&mut self, frame: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(frame);
+        let mut saw_done = false;
+        for line in text.lines() {
+            let line = line.trim_end_matches('\r');
+            let Some(data) = line.strip_prefix("data:") else {
+                continue;
+            };
+            let data = data.trim();
+            if data == "[DONE]" {
+                saw_done = true;
+                continue;
+            }
+            if data.is_empty() {
+                continue;
+            }
+            if let Ok(v) = serde_json::from_str::<Value>(data) {
+                self.absorb_delta(&v);
+            }
+        }
+        // The round's terminal frame: swallowed iff the round ended in
+        // tool_calls (the conversation continues on a fresh request).
+        let forwarded = !(saw_done && self.finish.as_deref() == Some("tool_calls"));
+        if forwarded && saw_done {
+            self.done_forwarded = true;
+        }
+        forwarded
+    }
+
+    fn absorb_delta(&mut self, v: &Value) {
+        // Metrics frames carry usage/timings with empty or absent
+        // `choices`, so they MUST be captured before the choices guard.
+        if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
+            self.usage = Some(u.clone());
+        }
+        if let Some(t) = v.get("timings").filter(|t| t.is_object()) {
+            self.timings = Some(t.clone());
+        }
+        let Some(choice) = v
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+        else {
+            return;
+        };
+        if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+            self.finish = Some(reason.to_string());
+        }
+        let Some(delta) = choice.get("delta") else {
+            return;
+        };
+        if let Some(c) = delta.get("content").and_then(Value::as_str) {
+            // Route `<think>` text to the reasoning channel BEFORE it
+            // enters either audit copy: the answer copy stays clean, the
+            // text is kept (never deleted), and the audit copy matches
+            // what the client's splitter displays.
+            let split = self.think.feed(c);
+            self.content.push_str(&split.content);
+            self.reasoning.push_str(&split.reasoning);
+        }
+        if let Some(fragments) = delta.get("tool_calls").and_then(Value::as_array) {
+            for frag in fragments {
+                let index = frag.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let acc = self.calls.entry(index).or_default();
+                if let Some(id) = frag.get("id").and_then(Value::as_str) {
+                    acc.id.push_str(id);
+                }
+                if let Some(f) = frag.get("function") {
+                    if let Some(n) = f.get("name").and_then(Value::as_str) {
+                        acc.name.push_str(n);
+                    }
+                    if let Some(a) = frag.get("arguments").and_then(Value::as_str) {
+                        acc.arguments.push_str(a);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Flush the unterminated remainder of the stream (servers close
+    /// right after the final `[DONE]` with no trailing blank line) and
+    /// release anything the think splitter still holds back (a partial
+    /// tag at stream end is literal text of the CURRENT channel — the
+    /// splitter flush does not flip channels; ⇔ the client's `flush()`).
+    pub(crate) fn finish(&mut self, tail: &[u8]) -> Option<Vec<u8>> {
+        let flushed = self.think.flush();
+        self.content.push_str(&flushed.content);
+        self.reasoning.push_str(&flushed.reasoning);
+        self.buf.extend_from_slice(tail);
+        if self.buf.is_empty() {
+            return None;
+        }
+        let frame = std::mem::take(&mut self.buf);
+        if self.accept_frame(&frame) {
+            Some(frame)
+        } else {
+            None
+        }
+    }
+}
+
+/// Index of the end (inclusive) of the first `\n\n` frame separator.
+fn find_frame_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(2).position(|w| w == *b"\n\n").map(|p| p + 2)
+}
+
+/// Model-visible tool results are truncated past this many chars
+/// [adapted — local-model context budget].
+pub const MAX_TOOL_RESULT_CHARS: usize = 24_000;
+
+/// Parse-an-override helper: an unset, unparseable, or out-of-range
+/// value always falls back to the safe compiled default clamped into
+/// the sane envelope. Env vars are read per use so changes take effect
+/// without a rebuild.
+fn clamp_parsed(raw: Option<&str>, default: usize, min: usize, max: usize) -> usize {
+    raw.and_then(|s| s.trim().parse::<usize>().ok())
+        .map(|v| v.clamp(min, max))
+        .unwrap_or(default)
+}
+
+/// Model-visible tool-result cap in chars
+/// (`RUKE_BROWSER_MAX_TOOL_RESULT_CHARS`, default 24 000, bounded
+/// 2 000..=200 000).
+pub fn max_tool_result_chars() -> usize {
+    clamp_parsed(
+        std::env::var("RUKE_BROWSER_MAX_TOOL_RESULT_CHARS")
+            .ok()
+            .as_deref(),
+        MAX_TOOL_RESULT_CHARS,
+        2_000,
+        200_000,
+    )
+}
+
+pub(crate) fn tool_content(result: Value) -> String {
+    let mut text = result.to_string();
+    let limit = max_tool_result_chars();
+    if text.len() > limit {
+        let mut cut = limit;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+        text.push_str("…[truncated]");
+    }
+    text
+}
 
 /// Fallback guidance block ⇔ TS `WEB_TOOL_GUIDANCE`
 /// (lib/chat/web-tool-loop.ts) — byte-parity constants. The create RPC
@@ -128,7 +359,7 @@ const WEB_TOOL_GUIDANCE: &str = "WEB RESEARCH TOOL LAWS FOR THIS TURN:\n\
 const WEB_TOOL_FINAL_DIRECTIVE: &str = "TOOL BUDGET EXHAUSTED — no further tool calls are available. Answer the human's request now from the evidence already gathered. State plainly which facts remain unverified, and never invent them.";
 
 /// Outcome of the whole loop, deciding how the channel closes at the end
-/// (same three-way as `browser_loop.rs`).
+/// (the same three-way the retired browser loop used).
 enum Outcome {
     Finished,
     Aborted,
@@ -492,15 +723,6 @@ async fn stream_round(
         Err(ruke_core::admission::AdmissionError::Cancelled) => {
             return Round::Done(Outcome::Aborted);
         }
-        Err(ruke_core::admission::AdmissionError::HandoffHeld) => {
-            tracing::warn!(
-                parent: span,
-                "web round refused: a document/media job holds the endpoint lease"
-            );
-            return Round::Done(Outcome::Failed(
-                "A document or media job has the model parked; retry in a moment.".to_string(),
-            ));
-        }
     };
 
     let sent = tokio::select! {
@@ -835,8 +1057,7 @@ pub async fn run_web_tool_loop(
                 break 'outer Outcome::Aborted;
             }
             let round_start_len = streamed_total;
-            let (relay, held) = match stream_round(state, &payload, &url, span, token, ch).await
-            {
+            let (relay, held) = match stream_round(state, &payload, &url, span, token, ch).await {
                 Round::Done(o) => break 'outer o,
                 Round::Relay(r, h) => (r, h),
             };
@@ -975,7 +1196,8 @@ pub async fn run_web_tool_loop(
             )
             .await;
 
-            // ── assistant turn + tool execution (⇔ browser_loop.rs shapes)
+            // ── assistant turn + tool execution (the retired browser
+            // loop's shapes)
             let messages = payload
                 .get_mut("messages")
                 .and_then(Value::as_array_mut)
@@ -1202,9 +1424,9 @@ pub async fn run_web_tool_loop(
             // messages; the same tool array stays injected.
         }
 
-        // DOCUMENTED DEVIATION from browser_loop.rs (which just ends at its
-        // cap): the web loop buys ONE final no-tools round so the model
-        // always answers from the evidence it gathered.
+        // DOCUMENTED DEVIATION from the retired browser loop (which just
+        // ended at its cap): the web loop buys ONE final no-tools round
+        // so the model always answers from the evidence it gathered.
         tracing::warn!(
             parent: span,
             rounds = max_rounds,
@@ -1530,7 +1752,10 @@ mod tests {
         let mut relay = ToolStreamRelay::default();
         relay.content = "It costs $50 [S9].".to_string();
         let mut merged = CitationMap::new();
-        merged.insert("S1".to_string(), json!({"url": "https://arborworks.example"}));
+        merged.insert(
+            "S1".to_string(),
+            json!({"url": "https://arborworks.example"}),
+        );
 
         let mut held = vec![
             frame(r#"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#),
@@ -1540,8 +1765,9 @@ mod tests {
         audit_round_content(&mut ch, &relay, &merged, true, 0).await;
         let mut ev = StageEvent::new("web_meta");
         ev.web_citations = Some(merged.clone());
-        ev.research_ledger =
-            Some(json!({"toolRounds": 1, "actions": [{"id": "s-a1", "tool": "web_search", "ok": true}]}));
+        ev.research_ledger = Some(
+            json!({"toolRounds": 1, "actions": [{"id": "s-a1", "tool": "web_search", "ok": true}]}),
+        );
         ch.stage(&ev).await;
         flush_held(&mut ch, &mut held).await;
         drop(ch);
@@ -1557,11 +1783,26 @@ mod tests {
         let meta = wire
             .find("web_meta")
             .expect("an executed action owes grounded metadata on the wire");
-        let done = wire.rfind("[DONE]").expect("the held terminal frames ride last");
-        assert!(revise < meta, "the revise must precede the final metadata: {wire}");
-        assert!(meta < done, "web_meta must precede the terminal that closes the turn: {wire}");
-        assert_eq!(wire.matches("[DONE]").count(), 1, "exactly one terminal: {wire}");
-        assert!(held.is_empty(), "flush_held drained the parked terminal frames");
+        let done = wire
+            .rfind("[DONE]")
+            .expect("the held terminal frames ride last");
+        assert!(
+            revise < meta,
+            "the revise must precede the final metadata: {wire}"
+        );
+        assert!(
+            meta < done,
+            "web_meta must precede the terminal that closes the turn: {wire}"
+        );
+        assert_eq!(
+            wire.matches("[DONE]").count(),
+            1,
+            "exactly one terminal: {wire}"
+        );
+        assert!(
+            held.is_empty(),
+            "flush_held drained the parked terminal frames"
+        );
     }
 
     #[test]
@@ -1573,7 +1814,7 @@ mod tests {
         // neighbouring shape must stay OUTSIDE the law: cancellations,
         // truncation, tool rounds, turns with prior visible narration, and
         // any content-carrying stop. Content-neutral: no phrases, no topics.
-        use crate::chat::browser_loop::CallAcc;
+        use super::CallAcc;
         fn relay(content: &str, finish: Option<&str>, calls: usize) -> ToolStreamRelay {
             let mut r = ToolStreamRelay::new();
             r.content = content.to_string();
@@ -1585,17 +1826,29 @@ mod tests {
         }
         // THE shape: empty (or whitespace-only) + "stop" + nothing streamed.
         assert!(is_empty_ordinary_terminal(&relay("", Some("stop"), 0), 0));
-        assert!(is_empty_ordinary_terminal(&relay("  \n\t", Some("stop"), 0), 0));
+        assert!(is_empty_ordinary_terminal(
+            &relay("  \n\t", Some("stop"), 0),
+            0
+        ));
         // NOT the shape:
         // content-carrying stop — a complete answer;
-        assert!(!is_empty_ordinary_terminal(&relay("Boreal costs $99.", Some("stop"), 0), 0));
+        assert!(!is_empty_ordinary_terminal(
+            &relay("Boreal costs $99.", Some("stop"), 0),
+            0
+        ));
         // earlier rounds already released visible text (streamed_total > 0);
         assert!(!is_empty_ordinary_terminal(&relay("", Some("stop"), 0), 7));
         // cancellation and truncation terminals keep their own paths;
         assert!(!is_empty_ordinary_terminal(&relay("", Some("abort"), 0), 0));
-        assert!(!is_empty_ordinary_terminal(&relay("It costs $50 p", Some("length"), 0), 0));
+        assert!(!is_empty_ordinary_terminal(
+            &relay("It costs $50 p", Some("length"), 0),
+            0
+        ));
         // tool rounds are not answers;
-        assert!(!is_empty_ordinary_terminal(&relay("", Some("tool_calls"), 1), 0));
+        assert!(!is_empty_ordinary_terminal(
+            &relay("", Some("tool_calls"), 1),
+            0
+        ));
         // a terminal that also carries call fragments is mid-tooling, not empty.
         assert!(!is_empty_ordinary_terminal(&relay("", Some("stop"), 1), 0));
     }

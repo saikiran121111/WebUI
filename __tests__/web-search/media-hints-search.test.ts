@@ -14,8 +14,6 @@
  * unbounded number of queries, or asserts an uncorroborated audio guess.
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import fs from "fs";
-import path from "path";
 
 const mocks = vi.hoisted(() => ({
   metasearch: vi.fn(),
@@ -52,8 +50,6 @@ import {
 } from "@/lib/server/attachindex/media-hints";
 import { scopeHosts, type TaskScope } from "@/lib/decision/task-scope";
 
-const ROOT = path.resolve(__dirname, "..", "..");
-const PY_HINTS = path.join(ROOT, "python-backend", "ruke_ml", "video", "search_hints.py");
 
 function ranked(url: string, over: Record<string, unknown> = {}) {
   return {
@@ -285,27 +281,12 @@ describe("clue comparison is script-preserving and example-neutral (F05 law)", (
   });
 });
 
-describe("the TS and Python MediaSearchHints contract stays one law", () => {
-  it("the python side declares exactly the kinds this mirror ranks", () => {
-    const src = fs.readFileSync(PY_HINTS, "utf8");
-    const block = /rank = \{([\s\S]*?)\}/.exec(src);
-    expect(block, "python to_queries() rank table must exist").toBeTruthy();
-    const pairs = [...block![1].matchAll(/"([a-z_]+)":\s*(\d+)/g)].map((m) => [m[1], Number(m[2])]);
-    const py = new Map<string, number>(pairs as [string, number][]);
-    expect([...py.keys()].sort()).toEqual(
-      [
-        "distinctive_speech",
-        "observed_name",
-        "scene_clue",
-        "uncertain_audio",
-        "url",
-        "visible_text",
-      ],
-    );
-    // Ranking law: a directly identifying clue outranks a vague audio guess.
-    expect(py.get("url")).toBeLessThan(py.get("visible_text")!);
-    expect(py.get("visible_text")!).toBeLessThan(py.get("uncertain_audio")!);
-    // The TS mirror orders the same way (same kinds, same relative order).
+describe("the MediaSearchHints ranking law", () => {
+  it("the TS mirror ranks exactly the saved kinds", () => {
+    // 2026-12-10: `python-backend/ruke_ml/video/search_hints.py` (the
+    // `to_queries()` rank table this mirror copied) left with the Python
+    // backend, so the TS side is the single owner. The relative-order law
+    // is unchanged: a directly identifying clue outranks a vague audio guess.
     const order = mediaHintQueryPairs(
       [
         hint({ value: "audio candidate phrase", kind: "uncertain_audio" }),
@@ -318,7 +299,14 @@ describe("the TS and Python MediaSearchHints contract stays one law", () => {
       8,
     ).map((p) => p.hint.kind);
     expect(order).toEqual(
-      [...py.entries()].sort((a, b) => a[1] - b[1]).map((e) => e[0]),
+      [
+        "url",
+        "visible_text",
+        "distinctive_speech",
+        "observed_name",
+        "scene_clue",
+        "uncertain_audio",
+      ],
     );
   });
 });

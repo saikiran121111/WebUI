@@ -5,8 +5,6 @@
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::decision::RendererMode;
-
 /// `[S1]…[Sn]` citation map carried by `web_meta` and `X-Web-Citations`.
 pub type CitationMap = Map<String, Value>;
 
@@ -47,8 +45,11 @@ pub struct StageEvent {
     pub stage: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// decision_done mode: the raw client-pinned string on the repair-
+    /// passthrough path ('excel', 'chart'), 'standard_chat' otherwise
+    /// (⇔ TS `env.active_mode`, which keeps the pinned literal).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mode: Option<RendererMode>,
+    pub mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -57,10 +58,6 @@ pub struct StageEvent {
     pub total: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coverage: Option<f64>,
-    /// `browser:*` frames (Phase-10 tool loop) only: the browser session
-    /// (conversation id) the model's browser activity belongs to.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub session: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -93,15 +90,6 @@ pub struct StageEvent {
     pub surface_kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub surface_revision: Option<u64>,
-    /// Task-scope audit #10: `browser:working_tab` frames only — the chat
-    /// turn the frame belongs to and the engine tab the model is working
-    /// on. The frame is SESSION + TURN + TAB qualified so a delayed or
-    /// cross-session frame can never steer a newer turn's panel. Display
-    /// metadata only: never a permission, never an authority input.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub turn: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tab_id: Option<String>,
     /// Streaming reliability law (2026-11-12): `web:activity` frames carry
     /// the real per-action tool activity — kind (`search` / `read_page`),
     /// lifecycle (`started` / `updated` / `completed` / `failed` /
@@ -133,7 +121,6 @@ impl StageEvent {
             done: None,
             total: None,
             coverage: None,
-            session: None,
             url: None,
             domain: None,
             web_citations: None,
@@ -144,8 +131,6 @@ impl StageEvent {
             surface_id: None,
             surface_kind: None,
             surface_revision: None,
-            turn: None,
-            tab_id: None,
             activity: None,
             activity_status: None,
             round: None,
@@ -181,7 +166,7 @@ mod tests {
     #[test]
     fn stage_event_omits_every_absent_field_and_matches_ts_shape() {
         let mut e = StageEvent::new("decision_done");
-        e.mode = Some(RendererMode::StandardChat);
+        e.mode = Some("standard_chat".into());
         e.ms = Some(0);
         assert_eq!(
             serde_json::to_string(&e).unwrap(),

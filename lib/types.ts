@@ -38,7 +38,8 @@ export type AttachmentStatus = "pending" | "processing" | "ready" | "error";
 export interface AttachmentFrame {
   /** Frame image inlined as a data URL — what the model actually receives. */
   dataUrl: string;
-  /** Seconds from the start of the clip; PAGE/unit ordinal for document frames. */
+  /** 1-based PAGE number — the image reader's only producer since the media
+   *  workers left (2026-12-09). Older saved attachments keep their values. */
   at: number;
   /** F152: document frames name their unit ("slide 1", "sheet 2, cell C4"). */
   label?: string;
@@ -71,18 +72,18 @@ export interface Attachment {
   /** Extracted plain text, loaded lazily for large documents. */
   text?: string;
 
+  /* Legacy media-era values, read from OLD saved conversations only (2026-12-09:
+   * the transcription workers left, so new uploads never set these). */
+  transcript?: string;
+  durationSec?: number;
+
   /* Image metadata */
   width?: number;
   height?: number;
-  /** Image content inlined as a data URL (canvas-encoded or ffmpeg-decoded). */
+  /** Image content inlined as a data URL (canvas-encoded or server-decoded). */
   dataUrl?: string;
-
-  /* Video metadata */
-  durationSec?: number;
+  /** Extra pages of a multi-page image (tiff/gif), `at` = 1-based page. */
   frames?: AttachmentFrame[];
-
-  /* Audio metadata */
-  transcript?: string;
 
   /**
    * F152 audit (2026-11-24): the reader's coverage verdict for this file —
@@ -96,8 +97,8 @@ export interface Attachment {
   /*
    * Knowledge index (server-side). Set when the content exceeded the prompt
    * budget: the full text + embeddings live under .data/attach-index/<id>/,
-   * `spine` is the always-injected table of contents, and `text`/`transcript`
-   * carry only a small preview. Retrieval happens per question in the chat
+   * `spine` is the always-injected table of contents, and `text` carries only
+   * a small preview. Retrieval happens per question in the chat
    * route via the attachment_ref part — nothing here is ever truncated away.
    */
   indexed?: boolean;
@@ -245,8 +246,6 @@ export interface Message {
   tool_call_id?: string; // for tool role messages
   /** Skill engine: name of the skill that fired for this reply. */
   usedSkill?: string;
-  /** Visible auto-repair status while a broken 3D/CAD fence is being fixed. */
-  fenceRepair?: string;
   /** Decision Engine mode for this reply: the ONLY renderer/validator allowed. */
   decisionMode?: RendererMode;
   /**
@@ -321,7 +320,8 @@ export interface StreamToolCallDelta {
  */
 export interface StageEvent {
   /** decision_done | skill | retrieval | retrieval_done | web_meta |
-   *  web:<PipelineStage> | browser:<Phase> (Phase-10 browser tool loop) */
+   *  web:<PipelineStage> (2026-12-09: browser:<Phase> frames left with
+   *  the Browser Panel) */
   stage: string;
   detail?: string;
   /** decision mode at decision_done */
@@ -330,12 +330,7 @@ export interface StageEvent {
   done?: number;
   total?: number;
   coverage?: number;
-  /** browser:* frames (Phase-10 tool loop) only: the browser session
-   *  (conversation id) the model's browser activity belongs to — the
-   *  Browser Panel store keys its state by this. */
-  session?: string;
-  /** web:auth_required only: the login-walled URL and its domain — the
-   *  client opens its in-app Browser panel targeted at this page. */
+  /** web:auth_required only: the login-walled URL and its domain. */
   url?: string;
   domain?: string;
   webCitations?: Record<string, {
@@ -398,14 +393,6 @@ export interface StageEvent {
   surfaceId?: string;
   surfaceKind?: string;
   surfaceRevision?: number;
-  /**
-   * Task-scope audit #10: `browser:working_tab` frames only — the chat
-   * turn the frame belongs to (⇔ stages.rs `turn`) and the engine tab the
-   * model is working on (⇔ stages.rs `tab_id`). Session + turn + tab
-   * qualified display metadata: never a permission.
-   */
-  turn?: string;
-  tabId?: string;
   /**
    * Streaming reliability law (2026-11-12):
    * `web:activity` frames — the real per-action tool activity

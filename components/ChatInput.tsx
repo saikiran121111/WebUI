@@ -11,15 +11,14 @@ import { fetchSkills } from "../lib/skills/client-cache";
 import { validateAttachment, processAttachment, ACCEPT_EXTENSIONS } from "../lib/files";
 import SkillsModal from "./SkillsModal";
 import { cn } from "../lib/utils";
-import { RUKE_OPEN_ANNOTATION_EVENT } from "../lib/browser-client/browserClient";
 import { RUKE_COMPOSER_PREFILL_EVENT } from "../lib/chat/composerPrefill";
 import "../styles/composer.css";
 import pLimit from "p-limit";
 
 /**
  * I15c: file reads run at most THREE at a time. N pasted files used to fire
- * N simultaneous server extractions, each spinning up its own ffmpeg/whisper
- * on the same laptop — the upload queue starved the model and the machine.
+ * N simultaneous server extractions on the same laptop — the upload queue
+ * starved the model and the machine.
  */
 const readLimit = pLimit(3);
 
@@ -136,24 +135,6 @@ export default function ChatInput({
   const pickSlashSkill = useCallback((skillName: string) => {
     setValue("/" + skillName + " ");
     setTimeout(() => textareaRef.current?.focus(), 0);
-  }, []);
-
-  // Browser Use (Phase 12): the Browser Panel hands a parked comment to
-  // the composer through this event. The text arrives fully assembled
-  // (grammar pinned in lib/browser-client/annotationPrompt) and already
-  // ends on "## My request:" — the block is PREPENDED so the human's
-  // typed request stays the governing instruction and every page-derived
-  // detail above it sits under the untrusted-evidence marker.
-  useEffect(() => {
-    const onAnnotation = (ev: Event) => {
-      const detail = (ev as CustomEvent).detail as { text?: unknown } | undefined;
-      const text = detail?.text;
-      if (typeof text !== "string" || !text) return;
-      setValue((prev) => (prev.trim() ? `${text}\n${prev}` : text));
-      setTimeout(() => textareaRef.current?.focus(), 0);
-    };
-    document.addEventListener(RUKE_OPEN_ANNOTATION_EVENT, onAnnotation);
-    return () => document.removeEventListener(RUKE_OPEN_ANNOTATION_EVENT, onAnnotation);
   }, []);
 
   // V7 true-home quiet-actions (suggestion chips): removed from the landing
@@ -344,7 +325,7 @@ export default function ChatInput({
 
   const removeAttachment = useCallback((id: string) => {
     // I15c: a chip removed mid-read aborts its queued/running extraction —
-    // ffmpeg/whisper stop for a file nobody asked for anymore.
+    // the server read stops for a file nobody asked for anymore.
     attachAborts.current.get(id)?.abort();
     attachAborts.current.delete(id);
     attachFiles.current.delete(id);

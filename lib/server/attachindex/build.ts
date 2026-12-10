@@ -1,11 +1,10 @@
-import { chunkRecords, chunkSegments, chunkText } from "./chunk";
+import { chunkRecords, chunkText } from "./chunk";
 import { isTabularName } from "../../files/csv-records";
-import { EMBED_MODEL_ID, EMBED_NORMALIZED, EMBED_POOLING, embedDisabled, embedFingerprint, embedRevision, embedTexts } from "./embed";
+import { EMBED_MODEL_ID, EMBED_NORMALIZED, embedDisabled, embedFingerprint, embedRevision, embedTexts } from "./embed";
 import { buildSpine } from "./spine";
 import { writeIndex } from "./store";
 import type { FileCategory } from "../../files/extensions";
-import type { EmbedStamp, FrameEntry, IndexMeta, SpeechCoverage, TranscriptSegment } from "./types";
-import type { TimelineSummary } from "./types";
+import type { EmbedStamp, IndexMeta } from "./types";
 
 export interface BuildInput {
   attId: string;
@@ -13,21 +12,6 @@ export interface BuildInput {
   category: FileCategory;
   /** Complete text — stored verbatim in full.txt, never truncated. */
   fullText: string;
-  /** Speech-job segments when the source is audio/video (enables timestamps). */
-  segments?: TranscriptSegment[];
-  durationSec?: number;
-  /** F153 item 3: the audio run's decode coverage, persisted for follow-up honesty. */
-  speech?: SpeechCoverage;
-  /** Keyframes already written into <index>/frames by the extract branch. */
-  frames?: FrameEntry[];
-  /**
-   * F13: timeline evidence + media baseline for a media attachment, produced by
-   * lib/server/attachindex/timeline.ts. Stored verbatim in meta.json so
-   * retrieval, the coverage answer and the media-search-hint path all read the
-   * SAME evidence instead of each re-deriving it.
-   */
-  observations?: Array<Record<string, unknown>>;
-  timeline?: TimelineSummary;
   /**
    * F10: the upload request's own abort signal, carried all the way down the
    * chain (parse → chunk → embed → commit). A cancelled build never publishes a
@@ -59,14 +43,16 @@ function throwIfAborted(signal?: AbortSignal): void {
  * extraction time; the chip stays "processing" while this works. Disk-full
  * (ENOSPC) surfaces as a normal extraction error, and a cancellation lands
  * before the commit — the previous index (if any) stays published (F09/F10).
+ *
+ * 2026-12-09: the media workers left, so speech segments, durations,
+ * keyframes, timeline observations and coverage metadata are no longer
+ * produced here. Old saved indexes keep those optional fields on read.
  */
 export async function buildAttachmentIndex(input: BuildInput): Promise<BuildResult> {
   throwIfAborted(input.signal);
-  const chunks = input.segments?.length
-    ? chunkSegments(input.segments)
-    : isTabularName(input.name) // F63: row-labelled records stay whole
-      ? chunkRecords(input.fullText)
-      : chunkText(input.fullText);
+  const chunks = isTabularName(input.name) // F63: row-labelled records stay whole
+    ? chunkRecords(input.fullText)
+    : chunkText(input.fullText);
   if (!chunks.length) throw new Error("Nothing to index — the content is empty.");
 
   throwIfAborted(input.signal);
@@ -118,14 +104,9 @@ export async function buildAttachmentIndex(input: BuildInput): Promise<BuildResu
     name: input.name,
     category: input.category,
     createdAt: Date.now(),
-    durationSec: input.durationSec,
     chunkCount: chunks.length,
     spine,
     spineBlocks: blocks,
-    frames: input.frames ?? [],
-    ...(input.observations && input.observations.length ? { observations: input.observations } : {}),
-    ...(input.timeline ? { timeline: input.timeline } : {}),
-    ...(input.speech ? { speech: input.speech } : {}),
     ...(embed ? { embed } : {}),
     ...(embedNote ? { embedNote } : {}),
   };

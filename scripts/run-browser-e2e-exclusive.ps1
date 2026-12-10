@@ -5,9 +5,9 @@
 #   * Acquires `.ai-coordination/playwright.lock` ATOMICALLY before anything
 #     runs (CreateNew ⇒ two launchers cannot both hold it); a pre-existing
 #     lock is a hard stop, never a bypass.
-#   * Starts the deterministic fixture server (tests/fixtures/browser/
-#     server.mjs, port 3210) and the dev supervisor (npm run dev ⇒ Next
-#     :3000 + Rust :3101) ONLY if they are not already answering.
+#   * Starts the dev supervisor (npm run dev ⇒ Next :3000 + Rust :3101)
+#     ONLY if it is not already answering. (2026-12-10: the :3210 browser
+#     fixture server left with the interactive-browser feature.)
 #   * Runs Playwright in the FOREGROUND; the exit code of this script is the
 #     Playwright exit code.
 #   * finally: stops only the processes THIS script started, and always
@@ -26,9 +26,7 @@
 #     & scripts\run-browser-e2e-exclusive.ps1 -TestFiles 'tests\a.spec.ts','tests\b.spec.ts'
 param(
     [string[]]$TestFiles = @(
-        "tests/browser-easy.spec.ts",
-        "tests/browser-medium.spec.ts",
-        "tests/browser-hard.spec.ts"
+        "tests/fr-f153-live.spec.ts"
     ),
     [int]$AppWaitSeconds = 240,
     # Optional Playwright `-g` pattern — used to run ONE real-model journey
@@ -46,13 +44,6 @@ param(
     # test uses. "" = the launcher's own e2e store (see below). An already
     # exported WEBUI_DATA_DIR always wins.
     [string]$DataDir = "",
-    # F129 (user brief 2026-11-23 sections 2-5): the exclusive batch grants the
-    # ML handoff window INSIDE its own lock, so the GPU/Parakeet acceptance rows
-    # run real handoffs during real uploads (the batch is the only inference
-    # owner; Claude stays dormant; zero :8080 inference while Strata is
-    # unloaded). -NoMlGrant keeps the pre-F129 law: the lock refuses every
-    # ML handoff for the whole window.
-    [switch]$NoMlGrant,
     # F152 Part 1 (2026-11-24): a live run graded on saved evidence must be served
     # by an app whose conversation store, python result root (WEBUI_DATA_DIR drives
     # ruke_ml runtime_dir) and model-request capture the launcher ITSELF wired.
@@ -66,15 +57,7 @@ param(
     # Set on the app this launcher starts so the run's capture proxy sees every
     # final model request (settings.json llm_api_url still wins — the documented
     # chain — and the identity record below prints the resolved store either way).
-    [string]$LlmProxyUrl = "",
-    # F153 §4b case (b) (2026-11-24): the brief's handoff case (b) row runs the
-    # AUTHORIZED handoff-ON journey (real Parakeet transcript under a real
-    # unload/restore). The pin below keeps the DEFAULT handoff-off, so a
-    # constrained-memory admission stays an honest retryable refusal naming the
-    # policy. An operator who authorizes handoff FOR THIS RUN passes
-    # -AuthorizeHandoff: the inversion is loud, per-run, and lands in the
-    # identity record; the default and machine settings never change.
-    [switch]$AuthorizeHandoff
+    [string]$LlmProxyUrl = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -170,9 +153,10 @@ New-Item -ItemType Directory -Force -Path $lockDir | Out-Null
 # holder keeps its handle open (no FileShare.Delete) so a live lock is
 # physically undeletable by anyone else.
 $lock = $null
-$mlWindow = $(if ($NoMlGrant) { "" } else { "grant" })
 try {
-    $lock = Acquire-PlaywrightLock -Path $lockPath -Phase "test" -MlWindow $mlWindow
+    # 2026-12-10: the ML handoff window left with the Python capability backend,
+    # so the lock record carries no ml_window field.
+    $lock = Acquire-PlaywrightLock -Path $lockPath -Phase "test"
 } catch [System.IO.IOException] {
     # PS 5.1 (.NET Framework) has no FileAlreadyExistsException — CreateNew
     # on an existing file surfaces as IOException 0x80070050 (ERROR_FILE_EXISTS;
@@ -193,13 +177,12 @@ try {
         if (-not (Remove-PlaywrightLockStale -Path $lockPath)) {
             throw "Refusing to break the lock: the holder is live (or staleness is unprovable)."
         }
-        $lock = Acquire-PlaywrightLock -Path $lockPath -Phase "test" -MlWindow $mlWindow
+        $lock = Acquire-PlaywrightLock -Path $lockPath -Phase "test"
     } else {
         throw "Another Playwright session owns the test lock: $lockPath (use -LockInfo to inspect; -BreakStaleLock breaks ONLY a provably-dead holder)"
     }
 }
-Write-Output ("Playwright lock acquired: $lockPath (runId " + $lock.RunId +
-    "; ML window: " + $(if ($mlWindow) { "GRANTED to product ML handoffs for this window" } else { "refused for the whole window" }) + ")")
+Write-Output ("Playwright lock acquired: $lockPath (runId " + $lock.RunId + ")")
 
 # From here this script is definitely going to run tests, so the isolated
 # conversation store becomes real. Done BEFORE any app child starts, so both the
@@ -208,33 +191,9 @@ New-Item -ItemType Directory -Force -Path $store.Path | Out-Null
 $env:WEBUI_DATA_DIR = $store.Path
 Write-Output "e2e conversation store isolated: $($store.Path) (source: $($store.Source))"
 
-# F153 §4: the live batches run under the PINNED handoff-off policy, in the
-# maintained template and not just in a generated kit (the f152-submit pin at
-# lines 83-84 is this law's per-batch copy). Handoff OFF is what makes a
-# constrained-memory ML admission an honest retryable refusal naming the
-# policy (lifecycle._commit_ceiling_shortfall, test_memory_policy.py:152) —
-# the graded truth the batches assert; a silently-widened exclusive window
-# launders a real shortage away. The OCR unload pin keeps the engine
-# resident for the same honesty. Supervisor + Rust children inherit.
-if ($AuthorizeHandoff) {
-    $env:RUKE_LLM_AUTOMATIC_HANDOFF = "1"
-    Write-Output "PIN INVERTED BY OPERATOR AUTHORIZATION THIS RUN: RUKE_LLM_AUTOMATIC_HANDOFF=1 (handoff case (b) live row); RUKE_OCR_ALLOW_UNLOAD stays 0; default handoff-off law UNCHANGED; recorded in launcher-identity.json"
-} else {
-    $env:RUKE_LLM_AUTOMATIC_HANDOFF = "0"
-    Write-Output "pins RUKE_LLM_AUTOMATIC_HANDOFF=0 RUKE_OCR_ALLOW_UNLOAD=0 (env; supervisor + Rust inherit)"
-}
-$env:RUKE_OCR_ALLOW_UNLOAD = "0"
-
-# The model-asset cache is a SHARED download root (PaddlePaddle/PaddleOCR-VL-1.6,
-# PP-DocLayoutV3, HF snapshots), not per-store user data. Isolating it made the
-# Paddle primary "not executable here" in the e2e store (F91.1/fr-P10 fell to
-# Tesseract with "no snapshot for this repo id in any configured cache root").
-# Isolate conversations/settings; share the model cache. An explicit override
-# wins. Propagates: launcher -> dev supervisor -> Python supervisor -> workers.
-if (-not (Get-Item Env:RUKE_ML_CACHE_DIR -ErrorAction SilentlyContinue).Value) {
-    $env:RUKE_ML_CACHE_DIR = Join-Path $root ".data\ml-cache"
-    Write-Output "model cache shared: $env:RUKE_ML_CACHE_DIR"
-}
+# 2026-12-10: the handoff-off/OCR-unload pins and RUKE_ML_CACHE_DIR belonged to
+# the Python capability backend (lifecycle handoff, PaddleOCR/HF model cache),
+# so they left with it. The run keeps the ordinary shared inference admission.
 
 # Heartbeat child: refreshes the lock's heartbeat while this script runs, so
 # §1.2 waiters can tell "alive and grinding" from "hung". Killed in finally.
@@ -248,33 +207,10 @@ if ($HeartbeatSeconds -gt 0) {
         -WindowStyle Hidden -PassThru
 }
 
-$fixtureProc = $null
 $appProc = $null
 $testExit = 1
 
 try {
-    # ── fixture server :3210 (start only if not already answering) ───────
-    if (Test-TcpPort "127.0.0.1" 3210) {
-        Write-Output "Reusing fixture server already listening on 127.0.0.1:3210"
-    } else {
-        $fixtureScript = Join-Path $root "tests\fixtures\browser\server.mjs"
-        if (-not (Test-Path $fixtureScript)) {
-            throw "fixture server missing: $fixtureScript"
-        }
-        $fixtureProc = Start-Process -FilePath "node" `
-            -ArgumentList $fixtureScript `
-            -WorkingDirectory $root -WindowStyle Hidden -PassThru
-        $bound = $false
-        for ($i = 0; $i -lt 40 -and -not $bound; $i++) {
-            Start-Sleep -Seconds 1
-            $bound = Test-TcpPort "127.0.0.1" 3210
-        }
-        if (-not $bound) {
-            throw "fixture server never bound 127.0.0.1:3210"
-        }
-        Write-Output "Fixture server started on 127.0.0.1:3210 (PID $($fixtureProc.Id))"
-    }
-
     # ── app: Next :3000 (supervisor also owns Rust :3101) ────────────────
     # F152 Part 1: -RequireIsolation refuses a FOREIGN-owned :3000/:3101 — the
     # owner is identified and PRINTED, never touched. With -WaitForReleaseSeconds
@@ -383,7 +319,6 @@ try {
         reusedForeign   = $reused
         storePath       = $store.Path
         storeSource     = $store.Source
-        pythonOcrResultRoot = Join-Path $store.Path "python\ocr-results"
         llmResolved     = $resolvedLlm
         llmEnvSet       = $env:LLM_API_URL
         llmSettingsPin  = $pin
@@ -391,7 +326,6 @@ try {
         owner3000       = $o3
         owner3101       = $o1
         requireIsolation = [bool]$RequireIsolation
-        handoffAuthorized = [bool]$AuthorizeHandoff
     }
     $identity | ConvertTo-Json -Depth 4 | Out-File -Encoding ascii $idPath
     Write-Output ("launcher identity -> " + $idPath + " : store=" + $store.Path +
@@ -438,15 +372,11 @@ finally {
         Write-Output "Stopping dev supervisor tree (PID $($appProc.Id)) started by this script"
         # taskkill writes to stderr when a tree child exits mid-kill; PowerShell
         # promotes that to a NativeCommandError which, under ErrorActionPreference
-        # 'Stop', aborts this finally block and orphans the lock + fixture server
+        # 'Stop', aborts this finally block and orphans the lock
         # (observed 2026-11-02). Route taskkill's output through cmd so PowerShell
         # never sees the stderr line; teardown must never throw.
         & cmd.exe /c "taskkill /PID $($appProc.Id) /T /F >nul 2>&1"
         Stop-Process -Id $appProc.Id -Force -ErrorAction SilentlyContinue
-    }
-    if ($fixtureProc -ne $null) {
-        Write-Output "Stopping fixture server (PID $($fixtureProc.Id)) started by this script"
-        Stop-Process -Id $fixtureProc.Id -Force -ErrorAction SilentlyContinue
     }
     # Owner-only release (module): verifies OUR runId is still the token in
     # the file before deleting; a foreign/replaced lock is never removed.

@@ -28,8 +28,8 @@ use ruke_skills::jsstr::js_len;
 use crate::bm25::{bm25_scores, tokenize};
 use crate::format::fmt_stamp;
 use crate::router::QueryMode;
-use crate::vectors::query_dimension_ok;
 use crate::types::{IndexChunk, LoadedIndex};
+use crate::vectors::query_dimension_ok;
 
 const RRF_K: f64 = 60.0;
 
@@ -83,13 +83,8 @@ fn top_k() -> usize {
 pub struct Evidence {
     pub text: String,
     pub chunk_idxs: Vec<i64>,
-    pub frame_ats: Vec<f64>,
-    /// F152: unit ordinals the winning passages STATE in their own text
-    /// (`[page 12 | …]`, `### page 12`, `### slide 3`). The pairing key for
-    /// labelled document frames, whose `at` is a page/slide ordinal, not
-    /// seconds — a frame is served only for a passage that names its unit,
-    /// so a chart's picture never rides with an unrelated page's text.
-    pub page_cues: Vec<f64>,
+    // 2026-12-09: `frameAts` + `pageCues` left with the frame/reread
+    // workers, matching the trimmed `retrieve.ts` Evidence.
     pub truncated: bool,
     /// I20: how many ranked candidates this turn's budget (or the demote
     /// list) left unserved. The turn layer turns that number into an
@@ -274,7 +269,11 @@ fn pack(
                     fresh_max = fresh_max.max(bm_of(*i));
                 }
             }
-            Some(base.into_iter().filter(|i| bm_of(*i) <= fresh_max).collect())
+            Some(
+                base.into_iter()
+                    .filter(|i| bm_of(*i) <= fresh_max)
+                    .collect(),
+            )
         }
     };
     let (fresh, held): (Vec<(i64, f64)>, Vec<(i64, f64)>) = match &demote_set {
@@ -341,68 +340,14 @@ fn pack(
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    let frame_ats = picked
-        .iter()
-        .filter_map(|&i| chunks[i as usize].start_sec)
-        .collect();
-    // F152: unit ordinals stated inside the winning passages themselves — the
-    // pairing key for labelled document frames (page axis, never seconds).
-    let page_cues = page_cues_of(
-        &picked
-            .iter()
-            .map(|&i| chunks[i as usize].text.as_str())
-            .collect::<Vec<_>>(),
-    );
     Evidence {
         text,
         chunk_idxs: picked,
-        frame_ats,
-        page_cues,
         truncated,
         dropped,
         vector_mode: vector_mode.to_string(),
         vector_reason,
     }
-}
-
-/// F152: unit ordinals written inside passage text — ⇔ the `pageCues` scan
-/// in lib/server/attachindex/retrieve.ts, regex
-/// `/(?:\[page |### page |### slide )(\d+)/g` applied to each picked chunk's
-/// RAW text in picked order: left-to-right, non-overlapping matches, first
-/// occurrence of each ordinal wins (`Number.isFinite` filters a digit run
-/// too large for f64, exactly like JS). Pure Rust — ruke-attach carries no
-/// regex dependency; the prefixes and digits are ASCII, so byte scanning
-/// cannot split a character.
-pub(crate) fn page_cues_of(texts: &[&str]) -> Vec<f64> {
-    const PREFIXES: [&str; 3] = ["[page ", "### page ", "### slide "];
-    let mut out: Vec<f64> = Vec::new();
-    for text in texts {
-        let b = text.as_bytes();
-        let mut i = 0usize;
-        while i < b.len() {
-            let plen = match PREFIXES.iter().find(|p| b[i..].starts_with(p.as_bytes())) {
-                Some(p) => p.len(),
-                None => {
-                    i += 1;
-                    continue;
-                }
-            };
-            let mut j = i + plen;
-            while j < b.len() && b[j].is_ascii_digit() {
-                j += 1;
-            }
-            if j == i + plen {
-                i += 1; // prefix with no digits: no match, move on
-                continue;
-            }
-            let v: f64 = text[i + plen..j].parse().unwrap_or(f64::INFINITY);
-            if v.is_finite() && !out.contains(&v) {
-                out.push(v);
-            }
-            i = j; // non-overlapping: resume after the digit run
-        }
-    }
-    out
 }
 
 pub fn retrieve_evidence(
@@ -522,8 +467,8 @@ pub fn retrieve_evidence(
         .collect();
     stored_dims.sort_unstable();
     stored_dims.dedup();
-    let scored = query_dimension_ok(&assess, query_vec)
-        && stored_dims.iter().any(|d| *d == query_vec.len());
+    let scored =
+        query_dimension_ok(&assess, query_vec) && stored_dims.iter().any(|d| *d == query_vec.len());
     let has_vec = assess.mode == crate::vectors::MODE_HYBRID && scored;
     // Only comparable chunks enter the cosine channel: a NEGATIVE_INFINITY from
     // a length mismatch must never reach the comparator (NaN/-inf order is
@@ -671,7 +616,6 @@ mod tests {
         let ev = retrieve_evidence(&index, "q", &[], &o);
         // chunk0: end 60 >= 50 && 0 <= 100 ✓; chunk1: 100 >= 50 && 100 <= 100 ✓; chunk2 skipped.
         assert_eq!(ev.chunk_idxs, [0, 1]);
-        assert_eq!(ev.frame_ats, vec![0.0, 100.0]);
         // chunk1's startSec is NOT null ⇒ the header prints, with the
         // `endSec ?? startSec` fallback twice (100s ⇒ 00:01:40).
         assert_eq!(
@@ -687,13 +631,11 @@ mod tests {
         // SKIP the material between them, which the single hull window
         // [0,720] (fromSec/toSec of the same routed query) would swallow.
         let starts = [0.0, 100.0, 250.0, 400.0, 500.0, 600.0];
-        let index = idx(
-            starts
-                .iter()
-                .enumerate()
-                .map(|(i, st)| ch(i as i64, Some(*st), Some(*st + 90.0), "clip", vec![]))
-                .collect(),
-        );
+        let index = idx(starts
+            .iter()
+            .enumerate()
+            .map(|(i, st)| ch(i as i64, Some(*st), Some(*st + 90.0), "clip", vec![]))
+            .collect());
         let w = RetrieveOpts {
             mode: QueryMode::TimeRange,
             from_sec: Some(0.0),
@@ -818,7 +760,6 @@ mod tests {
         // exact in production; the quirk is pinned here as in JS.
         assert_eq!(ev.chunk_idxs, [0]);
         assert_eq!(ev.text, "alpha term");
-        assert!(ev.frame_ats.is_empty());
         // F09b: the query dimension matches the stamped/stored shape, so the
         // cosine channel is legitimately ON and the mode reports "hybrid".
         assert_eq!(ev.vector_mode, MODE_HYBRID);
@@ -867,7 +808,11 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(ev.chunk_idxs, [2], "cosine must not fake a semantic rank here");
+        assert_eq!(
+            ev.chunk_idxs,
+            [2],
+            "cosine must not fake a semantic rank here"
+        );
         assert_eq!(ev.vector_mode, MODE_LEXICAL_ONLY);
         assert_eq!(
             ev.vector_reason.as_deref(),
@@ -1160,26 +1105,5 @@ mod tests {
             "JS .length budget: {} UTF-16 units",
             js_len(&ev.text)
         );
-    }
-
-    #[test]
-    fn page_cues_scans_every_header_shape_first_mention_order() {
-        // ⇔ the TS regex scan: all three header shapes, first-mention order,
-        // deduped across chunks; a prefix with no digits is not a cue; a
-        // digit run too large for a finite number is filtered (JS Number →
-        // Infinity for 400 digits, exactly what parse/unwrap_or produces).
-        assert_eq!(
-            page_cues_of(&[
-                "### slide 1\nInspection image: the AMBER CLOSE threshold marker.",
-                "[page 12 | read by: native]\nMaintenance threshold\n[page 12 reprinted]\n### page 13",
-                "prose that names no unit at all, and a decoy '[page ' with no digits",
-            ]),
-            vec![1.0, 12.0, 13.0],
-        );
-        assert_eq!(page_cues_of(&["A page. [page 3x] ### slide 4 tail"]), vec![3.0, 4.0]);
-        assert!(page_cues_of(&["[page ] decoy", "### pagex 7"]).is_empty());
-        assert!(page_cues_of(&[&format!("### page {}", "9".repeat(400))]).is_empty());
-        // Non-overlapping resume: the tail of a digit run cannot seed a match.
-        assert_eq!(page_cues_of(&["### page 1234"]), vec![1234.0]);
     }
 }

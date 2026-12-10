@@ -1,5 +1,11 @@
 import type { FileCategory } from "../../files/extensions";
 
+/**
+ * 2026-12-09: the media workers left, so new builds write none of these
+ * shapes. They stay in the durable format because OLD saved indexes carry
+ * them and must remain readable.
+ */
+
 /** One ASR segment (from the pinned speech job) with its position in the recording. */
 export interface TranscriptSegment {
   text: string;
@@ -97,7 +103,8 @@ export interface IndexMeta {
   /** Compact table of contents — always injected for indexed attachments. */
   spine: string;
   spineBlocks: SpineBlock[];
-  frames: FrameEntry[];
+  /** Saved keyframes; absent on indexes built since the media workers left. */
+  frames?: FrameEntry[];
   /**
    * F13/P7: timeline evidence produced by the capability backend for a media
    * attachment (scene anchors, and later OCR/visual/audio observations). Each

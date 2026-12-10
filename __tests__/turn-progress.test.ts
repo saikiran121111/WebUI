@@ -49,7 +49,7 @@ describe("TurnProgressTracker — phases", () => {
 
   it("decision_done carries the real mode and advances routing", () => {
     const t = new TurnProgressTracker(NO_BASELINES);
-    t.noteStage(stage({ stage: "decision_done", mode: "ppt", ms: 900 }));
+    t.noteStage(stage({ stage: "decision_done", mode: "standard_chat", ms: 900 }));
     const s = t.snapshot(Date.now());
     expect(s.steps[0].percent).toBe(60);
   });
@@ -109,72 +109,8 @@ describe("TurnProgressTracker — phases", () => {
   });
 });
 
-/* Audit finding 3 (2026-11-06): the browser loop used to report round-budget
- * exhaustion as `browser:done`, which this engine mapped to a finished turn
- * at 100%. The server now emits `browser:capped` / `browser:failed`, and the
- * mapping here has to stay honest — an unfinished browser task never earns
- * "Done". */
-describe("TurnProgressTracker — browser turn endings", () => {
-  const browserStep = (snap: TurnProgressSnapshot) =>
-    snap.steps.find((s) => s.id === "browser");
-  const CAP_DETAIL =
-    "stopped after 20 browser tool rounds without a final answer round";
-
-  it("browser:done is the only stage that closes the browser step", () => {
-    const t = new TurnProgressTracker(NO_BASELINES);
-    t.noteStage(stage({ stage: "browser:preparing", session: "s1" }));
-    t.noteStage(stage({ stage: "browser:acting", session: "s1" }));
-    t.noteStage(stage({ stage: "browser:done", session: "s1" }));
-    expect(browserStep(t.snapshot(Date.now()))!.label).toBe("Browser task finished");
-    expect(browserStep(t.snapshot(Date.now()))!.status).toBe("done");
-    t.finish("complete");
-    const snap = t.snapshot(Date.now());
-    expect(snap.state).toBe("complete");
-    expect(snap.chipLabel).toBe("Done");
-    expect(snap.overall).toBe(100);
-  });
-
-  it("browser:capped refuses the finished-task claim even on a clean stream", () => {
-    const t = new TurnProgressTracker(NO_BASELINES);
-    t.noteStage(stage({ stage: "browser:preparing", session: "s1" }));
-    t.noteStage(stage({ stage: "browser:acting", session: "s1" }));
-    t.noteStage(stage({ stage: "browser:capped", session: "s1", detail: CAP_DETAIL }));
-    const open = browserStep(t.snapshot(Date.now()))!;
-    expect(open.label).toBe("Browser task stopped early");
-    expect(open.status).toBe("active"); // never snaps to done
-    expect(open.percent).toBeLessThanOrEqual(95);
-
-    // The SSE itself ended cleanly, so useChat asks for "complete" — the
-    // capped frame must override that claim.
-    t.finish("complete");
-    const snap = t.snapshot(Date.now());
-    expect(snap.state).toBe("capped");
-    expect(snap.chipLabel).toBe("Stopped early");
-    expect(snap.overall).toBeLessThan(100);
-    expect(browserStep(snap)!.percent).toBeLessThanOrEqual(95);
-  });
-
-  it("browser:failed stays failed, not done", () => {
-    const t = new TurnProgressTracker(NO_BASELINES);
-    t.noteStage(stage({ stage: "browser:preparing", session: "s1" }));
-    t.noteStage(stage({ stage: "browser:failed", session: "s1" }));
-    expect(browserStep(t.snapshot(Date.now()))!.label).toBe("Browser task failed");
-    t.finish("error");
-    const snap = t.snapshot(Date.now());
-    expect(snap.state).toBe("error");
-    expect(snap.chipLabel).toBe("Failed");
-    expect(snap.overall).toBeLessThan(100);
-  });
-
-  it("a stop stays 'Stopped' even after a capped browser turn", () => {
-    const t = new TurnProgressTracker(NO_BASELINES);
-    t.noteStage(stage({ stage: "browser:capped", session: "s1", detail: CAP_DETAIL }));
-    t.finish("aborted");
-    const snap = t.snapshot(Date.now());
-    expect(snap.state).toBe("aborted");
-    expect(snap.chipLabel).toBe("Stopped");
-  });
-});
+// 2026-12-09: the browser turn-ending mapping (browser:done/capped/failed
+// + the "capped" state) left with the Browser Panel.
 
 describe("TurnProgressTracker — measured thinking/writing ETAs", () => {
   it("thinking % is elapsed ÷ the user's median prior reasoningMs", () => {
@@ -196,10 +132,10 @@ describe("TurnProgressTracker — measured thinking/writing ETAs", () => {
 
   it("writing label follows the decision mode", () => {
     const t = new TurnProgressTracker(NO_BASELINES);
-    t.noteStage(stage({ stage: "decision_done", mode: "excel" }));
+    t.noteStage(stage({ stage: "decision_done", mode: "standard_chat" }));
     t.noteContent(10);
     expect(t.snapshot(Date.now()).steps.find(s => s.id === "writing")!.label)
-      .toBe("Building your spreadsheet (XLSX)…");
+      .toBe("Writing the answer…");
   });
 
   it("first content snaps thinking and routing to done", () => {
@@ -238,13 +174,13 @@ describe("TurnProgressTracker — measured thinking/writing ETAs", () => {
     expect(th.percent).toBeLessThanOrEqual(95);      // active phases never snap past 95
   });
 
-  it("a fence opening yields exactly one real output artifact", () => {
+  it("a fence opening yields no artifact — plain chat has none", () => {
     const t = new TurnProgressTracker(NO_BASELINES);
-    t.noteStage(stage({ stage: "decision_done", mode: "pdf" }));
+    t.noteStage(stage({ stage: "decision_done", mode: "standard_chat" }));
     t.openOutput();
     t.openOutput();
     const s = t.snapshot(Date.now());
-    expect(s.outputs).toEqual([{ label: "PDF Document", kind: "PDF" }]);
+    expect(s.outputs).toEqual([]);
   });
 
   it("standard chat produces no outputs", () => {
@@ -300,7 +236,7 @@ describe("TurnProgressTracker — repair, finish, overall", () => {
 
   it("overall never walks backwards when a new phase is discovered", () => {
     const t = new TurnProgressTracker(NO_BASELINES);
-    t.noteStage(stage({ stage: "decision_done", mode: "ppt", ms: 400 }));
+    t.noteStage(stage({ stage: "decision_done", mode: "standard_chat", ms: 400 }));
     expect(t.snapshot(Date.now()).overall).toBe(60); // routing alone
     // Web search opens at band 10 with weight 3: raw weighted mean would DIP
     // to 33 — the bar must hold its floor, not rewind.

@@ -3,9 +3,10 @@
  *
  * Every indexed attachment block must state, in machine-readable form, WHAT
  * THIS TURN ACTUALLY SAW: how many of the indexed passages were served, how
- * many matched but were withheld by the turn budget, whether ranking used a
- * dense channel or lexical matching only, and how many keyframes were served.
- * A file existing on disk is not evidence that any given part of it was read.
+ * many matched but were withheld by the turn budget, and whether ranking used
+ * a dense channel or lexical matching only. (2026-12-09: the keyframes clause
+ * left with the media workers.) A file existing on disk is not evidence that
+ * any given part of it was read.
  *
  * ASCII-only law: the coverage sentence is mirrored BYTE-IDENTICALLY by
  * ruke-attach turn.rs (store_compat fixture_01 pins that equality), so this
@@ -78,7 +79,7 @@ function seed(
       fingerprint: "test-fingerprint",
     };
   }
-  for (const f of meta.frames) {
+  for (const f of meta.frames ?? []) {
     const abs = path.join(indexDir(attId), f.file);
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     fs.writeFileSync(abs, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
@@ -151,9 +152,9 @@ describe("coverage line: what this turn actually read (F14)", async () => {
     expect(line).not.toContain("lexical only");
   });
 
-  it("served keyframes are counted against the saved keyframes", async () => {
+  it("the coverage line no longer counts keyframes; OLD saved frames stay readable", async () => {
     const line = coverageLine(await blockFor(VID, "covm-c.mp4", "video", "what does the zephyr widget passage cover"));
-    expect(line).toMatch(/; \d of 3 saved keyframes shown/);
+    expect(line).not.toMatch(/keyframes/);
     const idx = readIndex(VID);
     expect(idx && idx.meta.frames).toHaveLength(3);
   });

@@ -1,10 +1,5 @@
-import fs from "node:fs";
-import path from "node:path";
 import { injectSystemBefore } from "../../skills/lazy";
 import { embedOne } from "./embed";
-import type { FreshAsrOutcome, FreshAsrReader } from "./audio-reread";
-import type { FrameSeekOutcome, SeekFramesReader } from "./frame-seek";
-import type { RegionReader, RereadOutcome } from "./reread";
 import { generateNotes, notesVersion } from "./notes";
 import {
   fingerprintQuery,
@@ -14,27 +9,29 @@ import {
   type RoutedQuery,
 } from "./router";
 import {
-  retrieveEvidenceWithRerank,
+  RERANK_NO_ROUTE_REASON,
+  retrieveEvidence,
   type RankedEvidence,
   type RetrieveOpts,
 } from "./retrieve";
-import { makeRerankStage, rerankWindow } from "./rerank";
-import { fmtStamp } from "./format";
-import { indexDir, readIndex, readNotes, readShownEntry, writeShown } from "./store";
-import type { LoadedIndex } from "./types";
+import { readIndex, readNotes, readShownEntry, writeShown } from "./store";
 
 /**
  * The per-turn half of the knowledge index. The client's history carries a
  * slim `attachment_ref` part (invisible to extractUserText); on every turn
- * this module finds those refs, retrieves timestamped evidence for the
- * CURRENT question, and injects it as one ephemeral system block + nearest
- * keyframes. The payload is a server-side copy — the client's stored
- * conversation never receives the evidence, so retrieved passages exist for
- * this turn only and never pile up across history.
+ * this module finds those refs, retrieves passages for the CURRENT question,
+ * and injects them as one ephemeral system block. The payload is a
+ * server-side copy — the client's stored conversation never receives the
+ * evidence, so retrieved passages exist for this turn only and never pile up
+ * across history.
+ *
+ * 2026-12-09: the media workers left, so frame sampling, targeted rereads,
+ * fresh audio decodes and on-demand frame seeks are gone. Text passages are
+ * the evidence; old saved indexes (with their time axes, notes and frames
+ * metadata) stay readable and never start a removed worker.
  */
 
 const ATT_RE = /^att_[a-z0-9]{4,32}$/;
-const MAX_FRAMES = 4;
 const NOTES_BUDGET = Number(process.env.ATTACH_RETRIEVE_CHARS ?? 24000);
 // I05: one attachment's retrieve pass had a budget; the TURN did not. With
 // several attachments in one chat, every one of them could pour its full
@@ -82,161 +79,18 @@ export function stripAttachmentRefs(messages: any[]): void {
 }
 
 /**
- * I18b: a keyframe farther than this from the asked-about moment is NOT
- * served — showing what is on screen 20 minutes away as if it belonged to
- * the discussed time would mislead the model (and the user). Serving nothing
- * beats serving a wrong anchor. ⇔ FRAME_WINDOW in ruke-attach turn.rs.
- */
-const FRAME_WINDOW_SEC = 180;
-
-/**
- * The asked moments behind a routed time_range question. The router builds
- * each cue window as [c-180, c+180] CLIPPED to the recording's length; the
- * midpoint of a clipped window is NOT the asked instant (a cue at 00:00:45 →
- * window [0, 225] → midpoint 00:01:53 would mislabel what the user asked).
- * Un-clip from the edge that was clipped; midpoint only when the window is
- * full width. ⇔ cue_moments in ruke-attach turn.rs (F78 law, F153 shared).
- */
-function cueMoments(routed: RoutedQuery, dur: number): number[] {
-  const cueAt = (w: { fromSec: number; toSec: number }): number => {
-    const mid = (w.fromSec + w.toSec) / 2;
-    if (w.toSec - w.fromSec >= 2 * FRAME_WINDOW_SEC) return mid;
-    if (w.fromSec <= 0.5) return Math.max(0, w.toSec - FRAME_WINDOW_SEC);
-    if (dur > 0 && w.toSec >= dur - 0.5) return w.fromSec + FRAME_WINDOW_SEC;
-    return mid;
-  };
-  return (
-    routed.windows?.length
-      ? routed.windows.map(cueAt)
-      : [cueAt({ fromSec: routed.fromSec ?? 0, toSec: routed.toSec ?? 0 })]
-  ).slice(0, MAX_FRAMES);
-}
-
-function nearestFrames(index: LoadedIndex, frameAts: number[]): { url: string; at: number }[] {
-  const frames = index.meta.frames ?? [];
-  if (!frames.length || !frameAts.length) return [];
-  const used = new Set<number>();
-  const out: { url: string; at: number }[] = [];
-  for (const at of frameAts) {
-    let best = -1;
-    let bestD = Infinity;
-    frames.forEach((f, k) => {
-      if (used.has(k)) return;
-      const d = Math.abs(f.at - at);
-      if (d < bestD) {
-        bestD = d;
-        best = k;
-      }
-    });
-    if (best === -1) break;
-    // I18b: the closest surviving keyframe is still outside the honesty
-    // window — skip this request entirely (the frame stays available for a
-    // closer one instead of being burned on a far-off moment).
-    if (bestD > FRAME_WINDOW_SEC) continue;
-    used.add(best);
-    try {
-      const buf = fs.readFileSync(path.join(indexDir(index.meta.attId), frames[best].file));
-      // Mime by extension, the nearest_unit_frames law: video keyframes are
-      // JPEG, renderer/seek frames are PNG. A PNG served under a jpeg prefix
-      // is a broken picture in the model's eyes.
-      const mime = frames[best].file.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
-      out.push({ url: `data:${mime};base64,` + buf.toString("base64"), at: frames[best].at });
-    } catch {
-      // Frame file missing on disk — the transcript evidence still stands.
-    }
-    if (out.length >= MAX_FRAMES) break;
-  }
-  return out;
-}
-
-/**
- * F152: labelled document frames ride with the retrieval ONLY for the units
- * the winning passages themselves name — a chart page's picture is served
- * exactly when a retrieved passage carries that page's header, never as some
- * neighbour's picture. Document frames sit on the UNIT-ordinal axis (pages/
- * slides/sheets), not seconds, so the honesty window is an exact match: a
- * frame no passage names is not shown at all. ⇔ nearest_unit_frames in
- * ruke-attach turn.rs.
- */
-function unitFrames(
-  index: LoadedIndex,
-  cues: number[],
-): { url: string; at: number; label: string }[] {
-  const frames = index.meta.frames ?? [];
-  if (!frames.length || !cues.length) return [];
-  const used = new Set<number>();
-  const out: { url: string; at: number; label: string }[] = [];
-  for (const cue of cues) {
-    frames.forEach((f, k) => {
-      if (out.length >= MAX_FRAMES) return;
-      if (used.has(k) || !f.label || f.at !== cue) return;
-      used.add(k);
-      try {
-        const buf = fs.readFileSync(path.join(indexDir(index.meta.attId), f.file));
-        // Document frames are PNG (renderer output); video keyframes are JPEG.
-        const mime = /\.png$/i.test(f.file) ? "image/png" : "image/jpeg";
-        out.push({ url: `data:${mime};base64,` + buf.toString("base64"), at: f.at, label: f.label });
-      } catch {
-        // Frame file missing on disk — the text evidence still stands.
-      }
-    });
-    if (out.length >= MAX_FRAMES) break;
-  }
-  return out;
-}
-
-/**
- * F153 §3: the crops a targeted reread JUST refreshed, selected by region id
- * (the outcome's invocation proof), paired to their labels. The missing-
- * passage turn answers from these refreshed pictures, so they ride exactly
- * as unitFrames pairs a retrieved passage's picture — never a neighbour's.
- * ⇔ region_frames in ruke-attach turn.rs.
- */
-function regionFrames(
-  index: LoadedIndex,
-  regions: string[],
-): { url: string; at: number; label: string }[] {
-  const frames = index.meta.frames ?? [];
-  const out: { url: string; at: number; label: string }[] = [];
-  for (const f of frames) {
-    if (out.length >= MAX_FRAMES) break;
-    if (!f.region || !f.label || !regions.includes(f.region)) continue;
-    try {
-      const buf = fs.readFileSync(path.join(indexDir(index.meta.attId), f.file));
-      const mime = /\.png$/i.test(f.file) ? "image/png" : "image/jpeg";
-      out.push({ url: `data:${mime};base64,` + buf.toString("base64"), at: f.at, label: f.label });
-    } catch {
-      // Frame file missing on disk — the text evidence still stands.
-    }
-  }
-  return out;
-}
-
-/**
- * F152: lead-in for document pictures, kept separate from the video moments
- * law (video bytes stay golden-frozen). Byte-identical to DOC_FRAMES_LEAD_IN
- * in ruke-attach/src/turn.rs; the per-frame label format matches
- * lib/chat/client.ts ("<label> — drawn content:").
- */
-const DOC_FRAMES_LEAD_IN =
-  "Each picture below is labelled with where it sits in the attached document — the file's own drawn content (chart pages, embedded images), kept separate from the retrieved text passages. Answer questions about appearance from the labelled picture and say which one you read it from:";
-
-/**
  * F14: machine-readable COVERAGE, inside the block the model actually
  * reads. Every number is read off THIS turn's retrieval (never inferred),
  * and the ranking mode is reported honestly: a lexical-only pass must not
  * be dressed up as semantic retrieval. The selection law stays intact --
  * a file that exists locally is not evidence that any given part of it was
  * READ. New text is ASCII-only so the Rust mirror can be byte-identical.
- * F78: a builder so the frames-only time_range path reports the same
- * numbers as the passage path; the template bytes are unchanged.
+ * 2026-12-09: the saved-keyframes clause left with the media workers.
  */
 function coverageMarker(
   ev: RankedEvidence,
-  framesShown: number,
   name: string,
   totalChunks: number,
-  totalFrames: number,
 ): string {
   return (
     `\n[coverage: ${ev.chunkIdxs.length} of ${totalChunks} indexed passages of "${name}" were shown this turn` +
@@ -247,50 +101,43 @@ function coverageMarker(
         : "; no matched passage was withheld from this turn") +
     `; ranking mode: ${ev.vectorMode === "hybrid" ? "semantic + lexical" : "lexical only"}` +
     (ev.vectorReason ? ` (${ev.vectorReason})` : "") +
-    (totalFrames > 0 ? `; ${framesShown} of ${totalFrames} saved keyframes shown` : "") +
     " -- anything outside this selection was NOT read this turn]"
   );
 }
 
 /**
- * D-058: the reranker's own honesty line, kept OUT of the mirrored
+ * D-058/D-068: the ranking honesty line, kept OUT of the mirrored
  * [coverage: ...] marker so the Rust mirror of that marker stays
- * byte-identical. ASCII-only. It names the ranker the ENGINE reported,
- * how many passages it actually scored, and never implies a ranker ran
- * when the stage was skipped, refused or unreachable.
+ * byte-identical. ASCII-only. No neural engine is deployed (2026-12-10), so
+ * this says plainly that the fused order stands, or that the source's own
+ * structure ordered the selection. Mirrors `ranking_line` in
+ * `rust-backend/crates/ruke-attach/src/turn.rs`.
  */
 function rankingMarker(ev: RankedEvidence): string {
   const rk = ev.rerank;
   return (
     `\n[ranking: ` +
-    (rk.mode === "neural"
-      ? `${rk.engine ?? "neural reranker"} re-ordered ${rk.scored} of the ${rk.candidates} passages the retrieval ranked for it; ${rk.changed} position(s) changed`
-      : rk.mode === "structural_selection"
-        ? `no neural rerank (${rk.reason ?? "this selection is ordered by the source's own structure"})`
-        : `the fused ${ev.vectorMode === "hybrid" ? "semantic + lexical" : "lexical"} order stands; no neural rerank ran (${rk.reason ?? "not attempted"})`) +
-    (rk.mode === "neural" && rk.unscored > 0
-      ? `; ${rk.unscored} passage(s) in the window were never scored and kept their fused position below the scored ones`
-      : "") +
-    (rk.note ? `; ${rk.note}` : "") +
+    (rk.mode === "structural_selection"
+      ? `no neural rerank (${rk.reason ?? "this selection is ordered by the source's own structure"})`
+      : `the fused ${ev.vectorMode === "hybrid" ? "semantic + lexical" : "lexical"} order stands; no neural rerank ran (${rk.reason ?? RERANK_NO_ROUTE_REASON})`) +
     " -- passages the retrieval did not rank were never seen by the reranker]"
   );
 }
 
 // Record-honesty law (P3a 2026-11-05): the model is handed the attachment's
-// saved record, never the experience of watching or hearing it — so the rules
-// forbid claiming a perception channel the model does not have, while keeping
-// the internal machinery invisible to the user. ⇔ ruke-attach turn.rs rules()
-// must stay byte-identical (golden attachment_replay forwards these bytes).
+// saved record, never the experience of watching or hearing it. With the
+// media workers gone (2026-12-09) every indexed attachment is a document
+// read directly, so the video/recording branches of the law left with them.
+// F152 Part 4 wording law: the answer's voice depends on what the reader
+// ACTUALLY read — direct format, a narrow plain statement of what could not
+// be read (after the closer read was attempted), no blame for how the file
+// was made, no "you were not given the content", engine errors stay in
+// diagnostics. F76 numeric-fidelity law rides EVERY indexed category.
+// ⇔ ruke-attach turn.rs rules() must stay byte-identical (golden
+// attachment_replay forwards these bytes).
 function rules(ref: AttachmentRef): string {
-  const isVideo = ref.category === "video";
-  const timed = isVideo || ref.category === "audio";
   return (
     "Rules for this content: answer from the material below whenever it covers the question. " +
-    // F152 Part 4 wording law: the answer's voice must depend on what the reader
-    // ACTUALLY read — direct format, a narrow plain statement of what could not
-    // be read (after the closer read was attempted), no blame for how the file
-    // was made, no "you were not given the content", engine errors stay in
-    // diagnostics. ⇔ ruke-attach turn.rs rules() segment 1, byte-identical.
     "Answer directly in the form the question asked for. When a closer read of part of the " +
     "content has been attempted and it is still unreadable, say plainly and narrowly which part " +
     "you could not read and where it sits (for example: I couldn't read the small label on page 1); " +
@@ -300,25 +147,12 @@ function rules(ref: AttachmentRef): string {
     "Where passages carry [HH:MM:SS - HH:MM:SS] headers, cite that header for every claim taken from it. " +
     "If the question concerns a time range or section NOT present below, state that you cannot see that part of the " +
     "content clearly enough to answer it — do not guess, and do not explain how the content was processed. " +
-    // F76 numeric-fidelity law ⇔ ruke-attach rules() base; rides EVERY
-    // indexed category (figures live in documents, slides and speech alike).
     "When quoting a figure from the material, keep its exact digits and digit grouping. When restating " +
     "a figure in different units or a different grouping convention, state the exact conversion being " +
     "applied and verify the restated figure has the same value; never give two versions of one figure " +
     "that have different values. This applies to every restated version anywhere in the answer, " +
     "including brief asides. " +
-    (isVideo
-      ? "This video's complete saved record is kept locally and you are shown the parts of it that matter to this " +
-        "question — its visuals and its speech are one thing: speak of what " +
-        "the record shows about the video as a whole, and never claim to have watched, seen or heard it yourself. " +
-        "Never mention transcription, retrieval, indexing, frames, sampled images or keyframes, and never attribute " +
-        "content to a particular frame. Give timestamps only when the user asks for them or when a time reference " +
-        "genuinely helps."
-      : timed
-        ? "This recording's complete saved record is kept locally and you are shown the parts that matter to this " +
-          "question: speak of what the recording says; never claim to " +
-          "have heard it yourself, and never mention transcription, retrieval or indexing."
-        : "You have read this document directly; never mention retrieval or indexing.")
+    "You have read this document directly; never mention retrieval or indexing."
   );
 }
 
@@ -382,40 +216,11 @@ export async function buildAttachmentTurn(
   model?: string,
   /** F07: the conversation this turn belongs to; the shown ledger is scoped to it. */
   conversationId?: string,
-  /**
-   * F152 targeted reread: called with (attId, raw question, index, the units
-   * the retrieved passages name, whether THIS attachment's retrieval came up
-   * empty) when the attachment carries region-labelled frames; returns the
-   * outcome — evidence lines + the regions actually re-inspected — from a
-   * CLOSER read of the requested region(s) ONLY. Absent (the golden path) =
-   * the assembly is byte-identical.
-   */
-  reread?: RegionReader,
-  /**
-   * F153 item 3: called with (attId, index, the asked moments) when a routed
-   * time_range question on an AUDIO index found no timed passage — it returns
-   * what the record knows about the asked window(s): the measured verdict, the
-   * durable fresh decode's lines, or the honest failure (attachindex/
-   * audio-reread.ts). Absent = the golden path is byte-identical.
-   */
-  freshAsr?: FreshAsrReader,
-  /**
-   * F153 item 4: called with (attId, index, the asked moments that NO saved
-   * frame covers) on a routed time_range question over an attachment with no
-   * readable speech — it decodes the ORIGINAL at those instants on demand and
-   * returns the delivered pixels, the on-screen words, and the named failures
-   * (attachindex/frame-seek.ts). Absent = the golden path is byte-identical.
-   */
-  seekFrames?: SeekFramesReader,
 ): Promise<number> {
   const refs = collectAttachmentRefs(messages);
   if (!refs.length) return 0;
 
   const blocks: string[] = [];
-  const images: { url: string; at: number }[] = [];
-  // F152: labelled document frames are kept apart from video keyframes so
-  // each kind gets its own lead-in law.
-  const docImages: { url: string; at: number; label: string }[] = [];
   // Which query the retrieval runs on (F07, 2026-11-15): RAW FIRST. The raw
   // question keeps its own tokens, so an explicit phrase ("every mention",
   // "summarize", "at 1:45") still decides the route and the time window, and
@@ -437,7 +242,7 @@ export async function buildAttachmentTurn(
   let turnUsed = 0;
 
   for (const ref of refs) {
-    let index = readIndex(ref.attId);
+    const index = readIndex(ref.attId);
     if (!index) {
       blocks.push(
         `<knowledge_index name="${ref.name}">\n` +
@@ -450,7 +255,8 @@ export async function buildAttachmentTurn(
     // F07: the time axis comes from the INDEX, never from the attachment's
     // name or a guess about its category. No duration and no timed chunk means
     // this content has no timeline, so a "1:20" ratio inside a document must
-    // not invent a video window.
+    // not invent a video window. Old media-era indexes keep their time axis;
+    // nothing is decoded for them this turn.
     const axis: RouteAxis =
       (index.meta.durationSec ?? 0) > 0 || index.chunks.some(c => c.startSec != null)
         ? "time"
@@ -542,19 +348,11 @@ export async function buildAttachmentTurn(
         : { mode: "point_qa", demote, budget }; // "module 9" in a 3-block spine → best-effort hybrid
     }
 
-    // D-058: one neural rerank stage per attachment turn, shared by the raw
-    // question and the anchored fallback. It is additive: when it cannot run,
-    // the fused order stands and `ev.rerank` says exactly why.
-    const rerankStage = makeRerankStage({ signal });
-    const window = rerankWindow();
-    let ev: RankedEvidence = await retrieveEvidenceWithRerank(
-      index,
-      rawQ,
-      queryVec,
-      opts,
-      rerankStage,
-      window,
-    );
+    // D-058/D-068: the fused order stands — the Python `rerank` capability and
+    // its Rust job route left with the media backend (2026-12-10), so
+    // `ev.rerank` reports the no-route reason, byte-identical to the Rust
+    // owner's `[ranking: ...]` line.
+    let ev: RankedEvidence = retrieveEvidence(index, rawQ, queryVec, opts);
 
     // F07: anchored fallback, LAZILY and at most once more. Only when the raw
     // question found nothing at all does the previous question's topic get
@@ -566,222 +364,18 @@ export async function buildAttachmentTurn(
       } catch {
         // Same seam: BM25 alone still ranks the passages.
       }
-      ev = await retrieveEvidenceWithRerank(
-        index,
-        anchored,
-        fallbackVec,
-        opts,
-        rerankStage,
-        window,
-      );
+      ev = retrieveEvidence(index, anchored, fallbackVec, opts);
     }
 
-    // F152 targeted reread: an explicit closer-read request about a picture
-    // the retrieved passages name re-inspects EXACTLY that region — the
-    // reader runs with the region ids as scope, refreshes only that region's
-    // pixels/state/passage (see attachindex/reread.ts), and the recovered
-    // lines answer THIS turn. F153 §3: a MISSING retrieved passage is also a
-    // targeted-read reason (the reader enforces the named-unit targeting).
-    // Ordinary follow-ups that retrieve material never reach work here: the
-    // cached evidence (index passages + frames) is what they reuse. The
-    // reader must never throw into the turn — a failed reread leaves the
-    // cached evidence standing.
-    let rereadOut: RereadOutcome = { lines: [], regions: [] };
-    if (reread && (index.meta.frames ?? []).some(f => f.region && f.label)) {
-      try {
-        rereadOut = await reread(ref.attId, rawQ, index, ev.pageCues, !ev.text);
-      } catch {
-        rereadOut = { lines: [], regions: [] };
-      }
-      if (rereadOut.lines.length) {
-        const fresh = readIndex(ref.attId);
-        if (fresh) index = fresh; // refreshed state/pixels visible to the pairing below
-      }
-    }
-    const rereadLines = rereadOut.lines;
-
-    // F78 (2026-11-22): a video whose speech could not be read indexes its
-    // keyframes + one coverage note — there is NO timed passage for a routed
-    // time_range question to retrieve, so `!ev.text` below fires and the
-    // model receives NOTHING for the exact-time question the router aimed at
-    // the frames (reproduced: "What is on screen at 01:31:00?" over a
-    // frames-only index → zero evidence delivered). The saved frames ARE
-    // this record's only evidence for the asked moment: serve the nearest
-    // ones with the requested-vs-sampled attribution law (FRAME_WINDOW_SEC
-    // honesty intact — nearestFrames already refuses a far moment) and the
-    // unconfirmable-between law. Generic: routed window + index meta only,
-    // never content inspection.
-    if (!ev.text && routed.mode === "time_range" && ((index.meta.frames?.length ?? 0) > 0 || seekFrames)) {
-      // The router builds each cue window as [c-180, c+180] CLIPPED to the
-      // video's length; midpoint of a clipped window is NOT the asked instant
-      // (a cue at 00:00:45 → window [0, 225] → midpoint 00:01:53 would
-      // mislabel what the user asked). Un-clip from the edge that was
-      // clipped; midpoint only when the window is full width.
-      const dur = index.meta.durationSec ?? 0;
-      const cues = cueMoments(routed, dur);
-      const perCue = cues.map(cue => ({ cue, frames: nearestFrames(index, [cue]) }));
-      // F153 item 4 (2026-11-25): a moment no saved frame covers is NOT
-      // "never captured" while the original sits on disk — those instants get
-      // ONE bounded on-demand decode (attachindex/frame-seek.ts): the
-      // picture rides THIS turn, and the frame + any on-screen words become
-      // part of the record so the next follow-up answers from it. Absent seam
-      // = the golden path is byte-identical.
-      const missingCues = perCue.filter(pc => !pc.frames.length).map(pc => pc.cue);
-      let seek: FrameSeekOutcome | null = null;
-      if (seekFrames && missingCues.length) {
-        try {
-          seek = await seekFrames(ref.attId, index, missingCues, signal);
-        } catch {
-          seek = null; // never throws into the turn (buildAttachmentTurn law)
-        }
-      }
-      if (seek) {
-        for (const pc of perCue) {
-          for (const im of seek.images) {
-            // Same honesty window as saved frames: a seeked pixel answers
-            // only for the instant it decoded.
-            if (Math.abs(im.at - pc.cue) <= FRAME_WINDOW_SEC && !pc.frames.some(f => f.at === im.at)) {
-              pc.frames.push(im);
-            }
-          }
-        }
-      }
-      const shownFrames: { url: string; at: number }[] = [];
-      for (const pc of perCue) {
-        for (const f of pc.frames) {
-          if (!shownFrames.some(x => x.at === f.at && x.url === f.url)) shownFrames.push(f);
-        }
-      }
-      const cueLines = perCue
-        .map(({ cue, frames }) =>
-          frames.length
-            ? `Asked time ${fmtStamp(cue)}: the saved moment${frames.length > 1 ? "s" : ""} nearest ${fmtStamp(cue)} ${frames.length > 1 ? "are" : "is"} at ${frames.map(f => fmtStamp(f.at)).join(", ")} (the record holds no saved moment closer).`
-            : `Asked time ${fmtStamp(cue)}: NO saved moment lies within this turn's time window, so what is on screen at that time was never captured.`,
-        )
-        .join("\n");
-      const seekLines = seek && seek.lines.length ? "\n" + seek.lines.join("\n") : "";
-      if (shownFrames.length) {
-        const totalChunks = index.meta.chunkCount || index.chunks.length;
-        const totalFrames = index.meta.frames.length + (seek?.durable ?? 0);
-        const lines = cueLines + seekLines;
-        const block =
-          `<knowledge_index name="${ref.name}">\n` +
-          `The question asks about a moment on this video's timeline. Its saved record carries no readable speech, so the visual record is the evidence served for the asked time.\n` +
-          lines +
-          "\n" +
-          `The saved moments are isolated points: the record holds NO evidence about the time between, before or after them. Answer about the asked moment from the saved moment nearest it, give its time, and state that what happens between saved moments cannot be confirmed.\n` +
-          coverageMarker(ev, shownFrames.length, ref.name, totalChunks, totalFrames) +
-          rankingMarker(ev) +
-          `\n${rules(ref)}\n</knowledge_index>`;
-        blocks.push(block);
-        turnUsed += block.length;
-        images.push(...shownFrames);
-        continue;
-      }
-      // Nothing saved AND the seek delivered nothing: the golden "never
-      // captured" sentence rides WITH the seek's named failures, so the
-      // answer distinguishes "the record never held this moment" from "the
-      // on-demand decode failed for reason X and is retryable" — and the
-      // moment is no longer silently unreachable while the original is on disk.
-      if (seek && seek.lines.length) {
-        const totalChunks = index.meta.chunkCount || index.chunks.length;
-        const block =
-          `<knowledge_index name="${ref.name}">\n` +
-          `The question asks about a moment on this video's timeline. Its saved record carries no readable speech, so the visual record is the evidence served for the asked time.\n` +
-          cueLines + seekLines +
-          "\n" +
-          `The saved moments are isolated points: the record holds NO evidence about the time between, before or after them. Answer about the asked moment from the saved moment nearest it, give its time, and state that what happens between saved moments cannot be confirmed.\n` +
-          coverageMarker(ev, 0, ref.name, totalChunks, 0) +
-          rankingMarker(ev) +
-          `\n${rules(ref)}\n</knowledge_index>`;
-        blocks.push(block);
-        turnUsed += block.length;
-        continue;
-      }
-    }
-    // F153 item 3 (2026-11-25) — the UNCOVERED-TIME fresh-read law: an audio
-    // index whose routed time_range question retrieved NO passage had nothing
-    // to answer from (reproduced: "what did she say around 58:40?" over an
-    // hour whose decode stopped early → zero evidence for the asked time).
-    // audio-reread.ts decides honestly from the durable record: a window the
-    // record covers is never re-decoded; a fully-decoded recording states the
-    // measured absence; an unexamined window gets ONE bounded fresh decode of
-    // the ORIGINAL, persisted so follow-ups continue across the boundary.
-    // Never throws into the turn: a failed read leaves the block reporting the
-    // failure plainly. Generic: routed window + index meta only.
-    if (
-      !ev.text
-      && routed.mode === "time_range"
-      && freshAsr
-      && index.meta.category === "audio"
-      && (index.meta.durationSec ?? 0) > 0
-    ) {
-      let fresh: FreshAsrOutcome = { lines: [], spans: [] };
-      try {
-        fresh = await freshAsr(ref.attId, index, cueMoments(routed, index.meta.durationSec ?? 0), signal);
-      } catch {
-        fresh = { lines: [], spans: [] };
-      }
-      if (fresh.lines.length) {
-        const totalChunks = index.meta.chunkCount || index.chunks.length;
-        const block =
-          `<knowledge_index name="${ref.name}">\n` +
-          `The question asks about a moment on this recording's timeline. The saved transcript carried no passage for the asked window(s), so this turn consulted the record and, where the window had never been listened to, ran ONE bounded decode of the original. What it found:\n` +
-          fresh.lines.join("\n") + "\n" +
-          coverageMarker(ev, 0, ref.name, totalChunks, 0) +
-          rankingMarker(ev) +
-          `\n${rules(ref)}\n</knowledge_index>`;
-        blocks.push(block);
-        turnUsed += block.length;
-        continue;
-      }
-    }
-    // F153 §3 — the MISSING-PASSAGE targeted-read law: a missing retrieved
-    // passage is a reason to TRY a targeted read when the original is
-    // available. If the read recovered text, THAT text is this turn's
-    // evidence — the user uploaded the document and the answer speaks about
-    // it; if the read still failed, the reread line names the exact
-    // unreadable part plainly (reread.ts law). The refreshed crops ride
-    // paired to their labels. The block states the attempt and its real
-    // outcome — no wording change hides missing evidence, no canned reply.
-    if (!ev.text && rereadLines.length) {
-      const crops = regionFrames(index, rereadOut.regions);
-      const totalChunks = index.meta.chunkCount || index.chunks.length;
-      const totalFrames = index.meta.frames?.length ?? 0;
-      const block =
-        `<knowledge_index name="${ref.name}">\n` +
-        `No passage in this attachment's saved record matched the question, so this turn attempted a targeted closer read of the picture(s) the question names. Its result:\n` +
-        rereadLines.join("\n") + "\n" +
-        coverageMarker(ev, crops.length, ref.name, totalChunks, totalFrames) +
-        rankingMarker(ev) +
-        `\n${rules(ref)}\n</knowledge_index>`;
-      blocks.push(block);
-      turnUsed += block.length;
-      docImages.push(...crops);
-      continue;
-    }
     if (!ev.text) continue;
 
-    // F14: machine-readable COVERAGE + D-058 ranking line (see the builders
-    // below — the byte templates live there so the frames-only path can
-    // report the same honest numbers).
-    const frames = nearestFrames(index, ev.frameAts);
-    const docFrames = unitFrames(index, ev.pageCues);
+    // F14: machine-readable COVERAGE + D-058 ranking line.
     const totalChunks = index.meta.chunkCount || index.chunks.length;
-    const totalFrames = index.meta.frames?.length ?? 0;
-    const covered = coverageMarker(ev, frames.length + docFrames.length, ref.name, totalChunks, totalFrames);
-    const rankLine = rankingMarker(ev);
 
     blocks.push(
       `<knowledge_index name="${ref.name}">\n` +
         `Passages relevant to this question, retrieved from "${ref.name}" ` +
         `(its complete text is preserved locally — the passages below are the parts the retrieval matched):\n${ev.text}` +
-        // F152: lines recovered by THIS turn's targeted reread — labelled,
-        // region-keyed, kept separate from the retrieved passages (native and
-        // re-read text stay distinguishable; the section header states scope).
-        (rereadLines.length
-          ? `\n[close re-read this turn: only the requested picture(s) were inspected again; each entry names its region and engine]\n${rereadLines.join("\n")}`
-          : "") +
         // I20: an honest COUNT of what the budget left out, not a vague
         // "more exist". Ask-to-continue works because of the shown ledger.
         (ev.dropped > 0
@@ -789,8 +383,8 @@ export async function buildAttachmentTurn(
           : ev.truncated
             ? "\n[more relevant passages exist; this turn's budget showed the best ones]"
             : "") +
-        covered +
-        rankLine +
+        coverageMarker(ev, ref.name, totalChunks) +
+        rankingMarker(ev) +
         `\n${rules(ref)}\n</knowledge_index>`,
     );
     turnUsed += ev.text.length;
@@ -799,50 +393,9 @@ export async function buildAttachmentTurn(
         conversationId,
         queryFp,
       });
-    images.push(...frames);
-    docImages.push(...docFrames);
   }
 
-  if (!blocks.length && !images.length && !docImages.length) return 0;
-
-  // Keyframes ride at the END of the user turn (the template appends media
-  // after text); the evidence itself is one system block right before it.
-  if (images.length || docImages.length) {
-    const msg = messages[userIdx];
-    if (msg) {
-      const parts = Array.isArray(msg.content)
-        ? msg.content
-        : [{ type: "text", text: typeof msg.content === "string" ? msg.content : "" }];
-      if (images.length) {
-        parts.push({
-          type: "text",
-          text:
-            // F76 (2026-11-21): the sampling law. Two delivered instants say nothing
-            // about the time BETWEEN them, and without this line the model fills that
-            // gap ("visible throughout the clip"). Byte-identical to FRAME_LEAD_IN in
-            // ruke-attach/src/turn.rs (the attachment goldens replay these bytes) and
-            // to VIDEO_MOMENTS_LAW in lib/chat/client.ts.
-            "Moments from the attached video nearest to the discussed time range — they come from the video's saved " +
-            "record; describe them as things that happen in the video, never as frames:" +
-            " The images are isolated moments: the record holds no evidence about the time between, before or after them. " +
-            "Never claim that something is visible throughout a video, always or never shown, or unchanged across any " +
-            "stretch between two shown moments; when asked about such a stretch, answer from the shown moments and say " +
-            "the rest cannot be confirmed.",
-        });
-        for (const img of images) parts.push({ type: "image_url", image_url: { url: img.url } });
-      }
-      if (docImages.length) {
-        // F152: the indexed document's drawn content, paired to the passages
-        // that name its unit (see unitFrames). Video lead-in bytes untouched.
-        parts.push({ type: "text", text: DOC_FRAMES_LEAD_IN });
-        for (const img of docImages) {
-          parts.push({ type: "text", text: `${img.label} — drawn content:` });
-          parts.push({ type: "image_url", image_url: { url: img.url } });
-        }
-      }
-      msg.content = parts;
-    }
-  }
-  if (blocks.length) injectSystemBefore(messages, userIdx, blocks.join("\n\n"));
+  if (!blocks.length) return 0;
+  injectSystemBefore(messages, userIdx, blocks.join("\n\n"));
   return blocks.length;
 }

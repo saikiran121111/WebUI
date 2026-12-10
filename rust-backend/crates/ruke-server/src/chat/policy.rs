@@ -40,7 +40,11 @@ mod tests {
                 lines.push(unescape_ts(inner));
             }
         }
-        assert_eq!(lines.len(), 5, "the policy must keep exactly five law lines");
+        assert_eq!(
+            lines.len(),
+            5,
+            "the policy must keep exactly five law lines"
+        );
         format!("{}\n{}", header, lines.join("\n"))
     }
 

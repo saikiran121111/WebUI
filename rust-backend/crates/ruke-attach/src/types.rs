@@ -72,9 +72,9 @@ pub struct SpineBlock {
 /// was decoded (words found, silence measured, or decode finished with none);
 /// `unexamined` is the recomputed complement inside `[0, durationSec]`.
 /// `complete` is true only when no gap remains — the one state that lets a
-/// timed gap be answered as a MEASURED absence. Written by the Node builder
-/// (deliverSpoken) and by `append_timed_chunks`; read tolerantly like every
-/// other meta field.
+/// timed gap be answered as a MEASURED absence. 2026-12-09: the media
+/// workers left, so NEW builds write none of these; old saved indexes keep
+/// the saved record, read tolerantly like every other meta field.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SpeechCoverage {

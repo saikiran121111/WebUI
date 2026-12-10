@@ -21,9 +21,6 @@ import {
   carriesOwnTask,
   isEnforceableScope,
   isOperationalScope,
-  routesToBrowserTurn,
-  browserActivates,
-  explicitBrowserRequest,
   scopeHosts,
   registrableHost,
   type SiteTarget,
@@ -264,120 +261,13 @@ describe("task-scope laws (TS side)", () => {
     expect(foldTaskScope(["", "   "])).toEqual(empty);
   });
 
-  it("browser-turn routing matrix (⇔ rust browser_turn_routing_matrix)", () => {
-    const scoped = (intent: TaskScope["intent"]): TaskScope => ({
-      intent,
-      targets: [
-        {
-          phrase: "x.com",
-          state: "resolved",
-          host: "x.com",
-          url: "https://x.com",
-          candidates: [],
-          provenance: "explicit_domain",
-        },
-      ],
-      excludedPhrases: [],
-      authorizedHosts: [],
-    });
-    expect(routesToBrowserTurn(scoped("operate"))).toBe(true);
-    for (const intent of ["none", "research", "site_info", "compare_sites"] as const) {
-      expect(routesToBrowserTurn(scoped(intent))).toBe(false);
-    }
-    expect(
-      routesToBrowserTurn({ intent: "none", targets: [], excludedPhrases: [], authorizedHosts: [] }),
-    ).toBe(false);
-  });
-
-  it("operate implies a target; verbs alone never activate the browser (⇔ rust browser_operate_implies_a_target)", () => {
+  it("operate implies a target; verbs alone derive none", () => {
     const s = deriveTaskScope("order milk on Zepto");
-    expect(routesToBrowserTurn(s)).toBe(true);
+    expect(s.intent).toBe("operate");
     expect(s.targets.length).toBeGreaterThan(0);
     const n = deriveTaskScope("please do it now");
-    expect(routesToBrowserTurn(n)).toBe(false);
+    expect(n.intent).toBe("none");
     expect(n.targets).toHaveLength(0);
-  });
-
-  it("acceptance browser prompts route operate (⇔ rust acceptance_browser_prompts_route_operate)", () => {
-    // The EXACT prompts from tests/browser-model-acceptance.spec.ts
-    // (FIXTURE_BASE = http://127.0.0.1:3210). If any of these ever stops
-    // deriving an Operate scope, the scope-driven routing law would drop
-    // the journey out of the browser loop — this test fails first.
-    const prompts = [
-      'Use the browser tools. A browser tab is already open at http://127.0.0.1:3210/easy. On that SAME tab (do not open new tabs), click the link with CSS selector "#go-arrived", then read the page text and tell me the exact marker text shown in the "#arrived-marker" element.',
-      'Use the browser tools on the already-open tab at http://127.0.0.1:3210/medium (do not open new tabs): type RUKE-MEDIUM-42X into the input with CSS selector "#note-input"; select the option value "business" in the select "#tier-select"; tick the checkbox "#subscribe-box"; check the radio button with CSS selector input[name="plan"][value="annual"]; then click the button "#submit-btn". Finally read the page and list the echoed lines you see.',
-      'Use the browser tools. Step 1: open a NEW tab at http://127.0.0.1:3210/hard/popup. Step 2: on that page click the button with CSS selector "#open-popup" — it opens a popup, which appears as another browser tab. Step 3: list the browser tabs, find the child tab whose URL ends with "/hard/popup-child", and call the "tab_mark_deliverable" tool on that child tab so it is kept. Step 4: read the child page and tell me the marker text shown.',
-    ];
-    for (const p of prompts) {
-      const s = deriveTaskScope(p);
-      expect(s.targets.length, `acceptance prompt lost its site target: ${p.slice(0, 40)}`).toBeGreaterThan(0);
-      expect(s.intent, `acceptance prompt not operational: ${p.slice(0, 40)}`).toBe("operate");
-      expect(routesToBrowserTurn(s)).toBe(true);
-    }
-  });
-
-  it("browser activation gate (⇔ rust browser_activates_gate)", () => {
-    // User rescope (2026-11-07): an OPERATE fold alone NEVER activates the
-    // interactive browser — the human armed it (panel open at send) or the
-    // turn's own words name the harness browser.
-    const op = deriveTaskScope("order milk on Zepto");
-    expect(routesToBrowserTurn(op)).toBe(true);
-    expect(
-      browserActivates(op, "order milk on Zepto", false),
-      "an instrument-free OPERATE sentence activated the engine",
-    ).toBe(false);
-    expect(
-      browserActivates(
-        deriveTaskScope("Find apartments to rent in Tallinn"),
-        "Find apartments to rent in Tallinn",
-        false,
-      ),
-      "the MHR-2 sentence activated the interactive browser",
-    ).toBe(false);
-    // Panel OPEN at send = the human's explicit "open browser" channel.
-    expect(browserActivates(op, "order milk on Zepto", true)).toBe(true);
-    // Or the words name the instrument (panel then auto-opens honestly).
-    expect(browserActivates(op, "order milk on Zepto — use the browser tools", false)).toBe(true);
-    expect(browserActivates(op, "order milk on Zepto, but don't use the browser", false)).toBe(false);
-    // The scope half still gates: non-OPERATE never activates, even armed
-    // AND naming the instrument. Sentence is the one the pre-existing
-    // operate-implies-target pin already holds non-OPERATE in BOTH
-    // languages; the job-hunt example was NOT usable here — "apply" ∈
-    // OP_VERBS and it genuinely folds OPERATE, which the rescope law only
-    // stops via the two activation halves.
-    const rs = deriveTaskScope("please do it now");
-    expect(routesToBrowserTurn(rs)).toBe(false);
-    expect(
-      browserActivates(rs, "please do it now — use the browser tools", true),
-    ).toBe(false);
-  });
-
-  it("explicit browser-request words (⇔ rust explicit_browser_request_table)", () => {
-    // The instrument words name the HARNESS capability — not a site-
-    // vocabulary patch. Same table as the Rust test.
-    for (const p of [
-      "Use the browser tools. Open a NEW tab at http://127.0.0.1:3210/scope/quipqort",
-      "open the browser and check my cart on example.com",
-      "can you use a browser to verify the listing",
-      "please use browsers to open example.com",
-      "navigate with the browser to example.com",
-      "launch that browser and sign in to example.com",
-    ]) {
-      expect(explicitBrowserRequest(p), `browser request missed: ${p}`).toBe(true);
-    }
-    for (const p of [
-      "Find apartments to rent in Tallinn",
-      "Buy me the cheapest 65 inch TV under 40000 rupees",
-      "Find jobs in Hyderabad",
-      "don't use the browser, just search the web",
-      "no browser please, research this",
-      "my browser crashed again",
-      "what even is a headless browser",
-      "close the browser tab later",
-      "browser games are fun",
-    ]) {
-      expect(explicitBrowserRequest(p), `false browser request: ${p}`).toBe(false);
-    }
   });
 
   it("scope hosts keep first-seen order and include authorized hosts", () => {
@@ -426,8 +316,6 @@ describe("task-scope laws (TS side)", () => {
       expect(scope.intent, `intent leaked from: ${follow}`).toBe("none");
       expect(scope.targets, `destination leaked from: ${follow}`).toEqual([]);
       expect(isOperationalScope(scope), `operational wall from: ${follow}`).toBe(false);
-      expect(routesToBrowserTurn(scope), `browser routing from: ${follow}`).toBe(false);
-      expect(browserActivates(scope, follow, true), `browser activation from: ${follow}`).toBe(false);
     }
     // Separation law: a fresh ask that borrows this domain's OWN research verb
     // legitimately derives that intent, and its pronoun may keep the previous
@@ -437,8 +325,6 @@ describe("task-scope laws (TS side)", () => {
     expect(explain.intent).toBe("research");
     expect(explain.targets.map((t) => t.phrase)).toEqual(["Zepto"]);
     expect(isOperationalScope(explain), "a research carry must never become a wall").toBe(false);
-    expect(routesToBrowserTurn(explain)).toBe(false);
-    expect(browserActivates(explain, "Explain it in simple words for a five year old", true)).toBe(false);
   });
 
   it("F04 positive controls: real continuation still carries the site task", () => {

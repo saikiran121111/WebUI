@@ -24,3 +24,10 @@
 {"ts":"2026-11-25T01:58:05.661Z","row":"milestone","phase":"processing","at":1795571885661}
 {"ts":"2026-11-25T01:59:27.096Z","row":"milestone","phase":"error","at":1795571967096}
 {"ts":"2026-11-25T01:59:27.096Z","row":"fr-F153f1","runId":"1ffc4c76-bb29-4fcb-8066-2f2804e5fe36","phase":"ready","status":"error","phases":["processing","error"],"extractMs":81758}
+{"ts":"2026-12-10T06:42:44.644Z","row":"batch.identity","runId":"d8ad71d5-f136-439e-920c-e09cd1c3902e","appStartedUtc":"/Date(1796884946824)/","llmResolved":"http://127.0.0.1:8080/v1/chat/completions (.env.local)"}
+{"ts":"2026-12-10T06:42:50.172Z","row":"fr-F153d.setup","runId":"d8ad71d5-f136-439e-920c-e09cd1c3902e","idA":"c_hcrrj0h5cmwux1h6y","idB":"c_g419e749pmxh6x088"}
+{"ts":"2026-12-10T06:42:54.936Z","row":"fr-F153d.phase1","shown":"BRAVOMARKER noted."}
+{"ts":"2026-12-10T06:43:55.553Z","row":"batch.identity","runId":"03dd08af-ebc3-4d7d-b166-ba8515e8bab3","appStartedUtc":"/Date(1796885030153)/","llmResolved":"http://127.0.0.1:8080/v1/chat/completions (.env.local)"}
+{"ts":"2026-12-10T06:44:00.955Z","row":"fr-F153d.setup","runId":"03dd08af-ebc3-4d7d-b166-ba8515e8bab3","idA":"c_ookdj9ac5mxh6wyra","idB":"c_lv67ipz31mxh6yius"}
+{"ts":"2026-12-10T06:44:05.576Z","row":"fr-F153d.phase1","shown":"BRAVOMARKER noted."}
+{"ts":"2026-12-10T06:44:09.913Z","row":"fr-F153d.phase2","bodies":0}

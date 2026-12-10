@@ -38,7 +38,8 @@ use ruke_core::{
     admission::UpstreamAdmission, settings::SettingsStore, slot::InferenceSlot, turn::TurnCounter,
 };
 use ruke_server::{
-    build_router, persistence::ConversationStore,
+    build_router,
+    persistence::ConversationStore,
     titles::{generate::UnconfiguredTitleModel, queue::TitleQueue},
     AppState,
 };
@@ -162,11 +163,12 @@ fn state_with_mock(mock_url: &str) -> (AppState, tempfile::TempDir) {
         http: reqwest::Client::new(),
         attach_embedder: Arc::new(UnavailableEmbedder),
         conversations: store.clone(),
-        titles: Arc::new(TitleQueue::new(store, slot, Arc::new(UnconfiguredTitleModel))),
-        next_search: None,
-        browser: Arc::new(ruke_browser::engine::BrowserRuntime::new(
-            tmp.path().to_path_buf(),
+        titles: Arc::new(TitleQueue::new(
+            store,
+            slot,
+            Arc::new(UnconfiguredTitleModel),
         )),
+        next_search: None,
     };
     (state, tmp)
 }
@@ -260,7 +262,8 @@ async fn a_gated_streamed_body_keeps_the_permit_and_a_second_request_queued() {
 
     // (2) A second request against the SAME shared resource must queue.
     let r2 = router.clone();
-    let second = tokio::spawn(async move { r2.oneshot(completion_request(completion_body())).await });
+    let second =
+        tokio::spawn(async move { r2.oneshot(completion_request(completion_body())).await });
     wait_until("the completion request to register as a waiter", || {
         state.admission.queued() == 1
     })
@@ -344,7 +347,8 @@ async fn abandoning_a_streamed_body_releases_the_permit_for_the_queued_waiter() 
 
     // Queued waiter, then the client walks away mid-body.
     let r2 = router.clone();
-    let second = tokio::spawn(async move { r2.oneshot(completion_request(completion_body())).await });
+    let second =
+        tokio::spawn(async move { r2.oneshot(completion_request(completion_body())).await });
     wait_until("the completion request to register as a waiter", || {
         state.admission.queued() == 1
     })
@@ -388,6 +392,12 @@ async fn abandoning_a_streamed_body_releases_the_permit_for_the_queued_waiter() 
     );
     assert_eq!(state.admission.queued(), 0, "no waiter slot leaked");
     // The freed endpoint is usable again (proves nothing is stranded).
-    let fresh = state.admission.acquire(&tokio_util::sync::CancellationToken::new()).await;
-    assert!(fresh.is_ok(), "the endpoint is available again after the abort");
+    let fresh = state
+        .admission
+        .acquire(&tokio_util::sync::CancellationToken::new())
+        .await;
+    assert!(
+        fresh.is_ok(),
+        "the endpoint is available again after the abort"
+    );
 }

@@ -9,6 +9,9 @@
  *
  * All tooling used here lives inside this codebase (node_modules): ffmpeg for
  * media, 7za for bz2/xz/7z. Windows' own speech synthesizer produces the audio.
+ * (2026-12-10: the media workers left the app, so the generated audio/video
+ * fixtures exist to prove the early refusal; regenerating without
+ * ffmpeg-static installed skips them with a note.)
  *
  * Run: node scripts/make-fixtures.mjs
  */
@@ -158,6 +161,9 @@ function oleFile(marker, label) {
 /* ── ffmpeg / 7za / speech helpers ───────────────────────────────────────── */
 
 function ff(args, opts = {}) {
+  if (!fs.existsSync(FFMPEG)) {
+    throw new Error("ffmpeg-static is not installed — run npm install before regenerating media fixtures");
+  }
   return execFileSync(FFMPEG, ["-hide_banner", "-loglevel", "error", "-y", ...args], {
     cwd: TMP,
     stdio: ["ignore", "pipe", "pipe"],

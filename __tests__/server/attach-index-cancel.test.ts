@@ -49,7 +49,7 @@ describe("indexing obeys cancellation (F10)", () => {
   it("a pre-aborted build publishes nothing and reports the lexical mode honestly", async () => {
     const ac = new AbortController();
     ac.abort();
-    const err = await indexContent("doc.txt", "text", ATT, longText("fresh"), {}, ac.signal)
+    const err = await indexContent("doc.txt", "text", ATT, longText("fresh"), ac.signal)
       .then(() => null, (e: unknown) => e as Error);
     expect(err).toBeInstanceOf(Error);
     expect(err?.name).toBe("AbortError");
@@ -58,7 +58,7 @@ describe("indexing obeys cancellation (F10)", () => {
   });
 
   it("a completed lexical build indexes, stamps no vectors, and says so", async () => {
-    const res = await indexContent("doc.txt", "text", ATT, longText("first"), {});
+    const res = await indexContent("doc.txt", "text", ATT, longText("first"));
     expect(res.indexed).toBe(true);
     expect(res.chunkCount).toBeGreaterThan(1);
     expect(res.embedNote).toMatch(/embeddings disabled/i);
@@ -81,7 +81,7 @@ describe("indexing obeys cancellation (F10)", () => {
     expect(before).not.toBeNull();
     const ac = new AbortController();
     ac.abort();
-    const err = await indexContent("doc.txt", "text", ATT, longText("replacement", 200), {}, ac.signal)
+    const err = await indexContent("doc.txt", "text", ATT, longText("replacement", 200), ac.signal)
       .then(() => null, (e: unknown) => e as Error);
     expect(err?.name).toBe("AbortError");
 
@@ -95,10 +95,10 @@ describe("indexing obeys cancellation (F10)", () => {
 
   it("one writer per attachment: a concurrent build waits instead of interleaving", async () => {
     const started: string[] = [];
-    const a = indexContent("a.txt", "text", ATT, longText("alpha", 40), {})
+    const a = indexContent("a.txt", "text", ATT, longText("alpha", 40))
       .then(r => { started.push("a"); return r; });
     expect(indexWriteInFlight(ATT)).toBe(true);
-    const b = indexContent("b.txt", "text", ATT, longText("beta", 40), {})
+    const b = indexContent("b.txt", "text", ATT, longText("beta", 40))
       .then(r => { started.push("b"); return r; });
     const [ra, rb] = await Promise.all([a, b]);
     expect(ra.indexed).toBe(true);

@@ -36,8 +36,7 @@ fn discover_root(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
         .find(|dir| {
-            dir.join("package.json").is_file()
-                && (dir.join("app").is_dir() || has_next_config(dir))
+            dir.join("package.json").is_file() && (dir.join("app").is_dir() || has_next_config(dir))
         })
         .map(|p| p.to_path_buf())
 }
@@ -94,7 +93,8 @@ mod tests {
         // Env access is process-global; these tests only inspect the parse
         // helper logic directly rather than mutating real env vars.
         let parse = |v: Option<&str>| -> u16 {
-            v.and_then(|v| v.trim().parse().ok()).unwrap_or(DEFAULT_BACKEND_PORT)
+            v.and_then(|v| v.trim().parse().ok())
+                .unwrap_or(DEFAULT_BACKEND_PORT)
         };
         assert_eq!(parse(Some("8123")), 8123);
         assert_eq!(parse(Some(" 8123 ")), 8123);

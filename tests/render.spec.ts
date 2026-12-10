@@ -6,10 +6,10 @@ import type { AddressInfo } from "node:net";
  * Rendering e2e: drives the real chat UI against a mocked SSE upstream so no
  * model is required. Verifies the release-blocking paths: colored code,
  * character-for-character copy fidelity, tables, charts, and streaming safety.
- * Interactive renderers are Decision Engine mode-gated: mocks carry
- * x-decision-mode, and renderers with no matching RendererMode (widget)
- * are skipped — their fences stay plain code by design. Mermaid mounts in
- * standard_chat (PART 3), so its tests are active again.
+ * 2026-12-10 cleanup: the interactive renderer tier (mermaid stage, chart
+ * SVG, widget form) left with the artifact features, so EVERY fence kind —
+ * whatever retired x-decision-mode a mock carries — renders as escaped
+ * source in the code block, with zero preview iframes.
  *
  * Requires the dev server on http://localhost:3000 (npm run dev).
  */
@@ -641,102 +641,36 @@ test("a streaming table renders as a table immediately, never as raw pipe text",
   server.close();
 });
 
-// Re-enabled by PART 3: standard_chat's MODE_RENDER_KINDS includes "mermaid",
-// so the diagram stage mounts again on chat turns (mockStream defaults to
-// standard_chat).
-test("valid mermaid renders an interactive diagram stage", async ({ page }) => {
-  const diagram = "graph TD\n  A[Start] --> B{Check}\n  B -->|yes| C[Done]\n  B -->|no| A";
-  await mockStream(page, "```mermaid\n" + diagram + "\n```");
-  await page.goto("http://localhost:3000/");
-  await send(page, "diagram this");
+// 2026-12-10 cleanup: the mermaid stage, chart SVG and widget form renderers
+// are gone, so each fence kind (valid or not) renders as preserved, copyable
+// source — a broken body is source text, never a fallback banner.
+for (const [kind, mode, marker] of [
+  ["mermaid", "diagram", "graph TD"],
+  ["chart", "chart", "Rainfall"],
+  ["widget", "widget", "Booking"],
+] as const) {
+  test(`${kind} fence renders as copyable source with zero renderer mounts`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    await mockStream(page, "```" + kind + "\n" + marker + ": inline body\n```", mode);
+    await page.goto("http://localhost:3000/");
+    await send(page, `show me the ${kind}`);
 
-  const stage = page.locator('[data-testid="diagram-stage"]');
-  await expect(stage).toBeVisible({ timeout: 15_000 });
-  await expect(stage.locator("svg")).toBeVisible();
-
-  // Keyboard pan must not throw and keeps focus on the stage.
-  await stage.focus();
-  await page.keyboard.press("ArrowRight");
-  await page.keyboard.press("0");
-  await expect(stage.locator("svg")).toBeVisible();
-});
-
-// Re-enabled with the valid-mermaid test: the mermaid-error fallback branch
-// runs again under standard_chat.
-test("invalid mermaid falls back to preserved source without crashing", async ({ page }) => {
-  const broken = "```mermaid\nthis is %%% not a valid diagram (((\n```";
-  const errors: string[] = [];
-  page.on("pageerror", (e) => errors.push(String(e)));
-  await mockStream(page, broken);
-  await page.goto("http://localhost:3000/");
-  await send(page, "bad diagram");
-
-  await expect(page.locator('[data-testid="mermaid-error"]')).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator('[data-testid="code-block"]')).toContainText("not a valid diagram");
-  expect(errors).toEqual([]);
-});
-
-test("chart fence renders an svg chart with a data table toggle", async ({ page }) => {
-  const spec = JSON.stringify({
-    type: "bar",
-    title: "Rainfall",
-    unit: "mm",
-    categories: ["Jan", "Feb", "Mar"],
-    series: [{ name: "2025", data: [10, 20, 30] }],
+    const block = page.locator('[data-testid="code-block"]').first();
+    await expect(block).toBeVisible({ timeout: 15_000 });
+    await expect(block.locator('[data-testid="code-body"]')).toContainText(marker);
+    await expect(block.locator('[data-testid="code-copy-btn"]')).toBeVisible();
+    await expect(page.locator("iframe")).toHaveCount(0);
+    expect(errors, `${kind} fence crashed the collapsed renderer`).toEqual([]);
   });
-  await mockStream(page, "```chart\n" + spec + "\n```", "chart");
-  await page.goto("http://localhost:3000/");
-  await send(page, "chart this");
+}
 
-  await expect(page.locator(".chart-svg")).toBeVisible();
-  await expect(page.locator(".chart-legend")).toContainText("2025");
-
-  // Underlying values must be viewable (data traceability).
-  await page.locator(".chart-block button[aria-pressed]").first().click();
-  await expect(page.locator(".chart-data-table")).toContainText("30");
-});
-
-test("invalid chart fence shows a readable fallback, never invented data", async ({ page }) => {
+test("an invalid chart body stays preserved source, never invented data", async ({ page }) => {
   await mockStream(page, "```chart\n{ not valid json\n```", "chart");
   await page.goto("http://localhost:3000/");
   await send(page, "bad chart");
-  await expect(page.locator('[data-testid="chart-error"]')).toBeVisible();
   await expect(page.locator('[data-testid="code-block"]')).toContainText("not valid json");
-});
-
-// Retired by the Hybrid Decision Engine (2026-10-18): the 9-mode contract has
-// no widget mode, so MODE_RENDER_KINDS never allows the "widget" kind — the
-// form fence stays plain code and WidgetBlock can never mount by design.
-test.skip("widget form validates and sends only the submitted values", async ({ page }) => {
-  const spec = JSON.stringify({
-    kind: "form",
-    title: "Booking",
-    fields: [
-      { name: "name", label: "Name", type: "text", required: true },
-      { name: "guests", label: "Guests", type: "number", min: 1, max: 10 },
-    ],
-    submitLabel: "Book",
-  });
-  await mockStream(page, "```widget\n" + spec + "\n```");
-  await page.goto("http://localhost:3000/");
-  await send(page, "booking form");
-
-  const nameInput = page.locator("#widget-field-name");
-  await expect(nameInput).toBeVisible();
-
-  // Empty required field must block submission with visible feedback.
-  await page.locator(".widget-submit").click();
-  await expect(page.locator(".widget-field-error").first()).toBeVisible();
-
-  await nameInput.fill("Ada");
-  await page.locator("#widget-field-guests").fill("3");
-  await page.locator(".widget-submit").click();
-
-  // The follow-up user message carries exactly the validated input, and the
-  // mocked upstream answers it (second assistant message = round-trip proof).
-  await expect(page.locator("body")).toContainText("Name: Ada");
-  await expect(page.locator("body")).toContainText("Guests: 3");
-  await expect(page.locator('[data-testid="assistant-message"]')).toHaveCount(2);
+  await expect(page.locator("iframe")).toHaveCount(0);
 });
 
 test("streaming a partial fence never crashes and settles into a highlighted block", async ({ page }) => {

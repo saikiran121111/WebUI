@@ -376,11 +376,12 @@ export function publishIndex(input: PublishInput): PublishResult {
     const jsonl = chunks.map(c => JSON.stringify(c)).join("\n") + (chunks.length ? "\n" : "");
     files.push({ rel: "chunks.jsonl", ...durableWrite(path.join(genDir, "chunks.jsonl"), jsonl) });
 
-    // Keyframes were written before the build (ffmpeg extraction), so the
-    // generation only becomes complete once they are moved INSIDE it. A frame
-    // referenced by meta but absent on disk fails the publish, not the index.
-    // A failure AFTER the moves puts them back before the staged dir is
-    // discarded — otherwise a rebuild could destroy the previous keyframes.
+    // 2026-12-09: keyframes are an old-index artifact — no builder writes new
+    // ones since the media workers left, so the generation only becomes
+    // complete once the saved frames are moved INSIDE it. A frame referenced
+    // by meta but absent on disk fails the publish, not the index. A failure
+    // AFTER the moves puts them back before the staged dir is discarded —
+    // otherwise a rebuild could destroy the previous keyframes.
     const movedFrames: Array<{ from: string; to: string }> = [];
     let frameCount = 0;
     try {

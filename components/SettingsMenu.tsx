@@ -4,8 +4,6 @@ import { X, Trash2, Loader2, GitMerge } from "lucide-react";
 import { cn } from "../lib/utils";
 import { DEFAULT_USER_NAME, loadProfileName, saveProfileName } from "../lib/user";
 import { RUKE_OPEN_SETTINGS_EVENT } from "../lib/ui/openSettings";
-import CapabilityStatusPanel from "./CapabilityStatusPanel";
-import EnginesSettings from "./EnginesSettings";
 import Placeholder from "./ui/Placeholder";
 import { fetchSettings, saveSettings, clearSettingsRemote, LlmSettings } from "../lib/settings/client";
 import {
@@ -50,15 +48,15 @@ const PRESET_LABELS: Array<{ value: number; label: string }> = [
    (ph)-marked per the placeholder policy. Shortcuts lists real shortcuts.
    The Reasoning tab was REMOVED on user request 2026-12-09 — effort lives
    under the composer input (EffortControl), not in settings. */
+/* 2026-12-10: the Capabilities and Engines tabs belonged to the Python
+   ASR/OCR capability backend, so they left with it. */
 type SettingsTab =
-  | "context" | "endpoint" | "capabilities" | "engines"
+  | "context" | "endpoint"
   | "appearance" | "profile" | "models" | "connectors" | "mods" | "code" | "shortcuts";
 
 const NAV: Array<{ id: SettingsTab; label: string; ph?: boolean }> = [
   { id: "context", label: "Context" },
   { id: "endpoint", label: "Endpoint" },
-  { id: "capabilities", label: "Capabilities" },
-  { id: "engines", label: "Engines" },
   { id: "appearance", label: "Appearance" },
   { id: "profile", label: "Profile" },
   { id: "models", label: "Models", ph: true },
@@ -126,8 +124,8 @@ interface SettingsMenuProps {
 
 /**
  * The top-right settings surface — V7 centered modal (styles/settings.css).
- * Houses the five REAL tabs (reasoning effort, auto-compact context, LLM
- * endpoint, capabilities, engines) with their exact testids, the new REAL
+ * Houses the three REAL tabs (auto-compact context, LLM endpoint) plus the
+ * new REAL Appearance panel, with their exact testids, the new REAL
  * Appearance panel (theme/density/message-width/text-size/outlines/glass/
  * show-reasoning — frontend-only via lib/ui/appearance), (ph)-marked V7
  * panels, and a Shortcuts panel listing real bindings.
@@ -536,22 +534,6 @@ export default function SettingsMenu({ onCompactNow }: SettingsMenuProps) {
                       </button>
                     </div>
                   </div>
-                </section>
-              )}
-
-              {tab === "capabilities" && (
-                <section className="panel">
-                  <h2>Capabilities</h2>
-                  <p className="lead">Live status of Ruke's ML capability backend.</p>
-                  <CapabilityStatusPanel active={open && tab === "capabilities"} />
-                </section>
-              )}
-
-              {tab === "engines" && (
-                <section className="panel">
-                  <h2>Engines</h2>
-                  <p className="lead">OCR engine choice; speech is fixed to Parakeet.</p>
-                  <EnginesSettings active={open && tab === "engines"} />
                 </section>
               )}
 

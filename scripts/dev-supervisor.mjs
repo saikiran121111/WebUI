@@ -127,19 +127,12 @@ for (const [label, port, hosts] of [
   }
 }
 
-// ---------------------------------------------------------------- python stack
-// One command starts the whole topology: Python supervisor -> Rust -> Next.
-// The Python side is the capability backend (python-backend/ruke_ml): a
-// stdlib-only supervisor that imports NO heavy framework and downloads NO model
-// at startup (its own startup contract test enforces that, and /health reports
-// heavy_imports_at_startup). Heavy work happens in short-lived children the
-// supervisor owns, so the dev tree never hoards ML memory while idle.
-const pyProject = path.join(root, "python-backend");
-const pyProjectExists = fs.existsSync(path.join(pyProject, "pyproject.toml"));
-const venvPython = isWin
-  ? path.join(pyProject, ".venv", "Scripts", "python.exe")
-  : path.join(pyProject, ".venv", "bin", "python");
-
+// ---------------------------------------------------------------- data root
+// 2026-12-10: the Python capability backend (python-backend/ruke_ml) left with the
+// ASR/OCR media features, so `npm run dev` starts exactly Next + Rust: no uv sync,
+// no venv probe, no supervisor process, no model downloads at startup.
+// Same resolution order as lib/persistence/dataRoot.ts: WEBUI_DATA_DIR wins, HOME
+// is never assumed, and the repository .data directory is the fallback.
 function expandHome(p) {
   if (!p) return p;
   if (p === "~" || p.startsWith("~/") || p.startsWith("~\\")) {
@@ -149,145 +142,9 @@ function expandHome(p) {
   return p;
 }
 
-// Same resolution order as python-backend/ruke_ml/config.py and
-// lib/persistence/dataRoot.ts: WEBUI_DATA_DIR wins, HOME is never assumed, and
-// the repository .data directory is the fallback.
 const dataDir = process.env.WEBUI_DATA_DIR
   ? path.resolve(expandHome(process.env.WEBUI_DATA_DIR))
   : path.join(root, ".data");
-const pyRuntimeDir = process.env.RUKE_PY_RUNTIME_DIR
-  ? path.resolve(expandHome(process.env.RUKE_PY_RUNTIME_DIR))
-  : path.join(dataDir, "python");
-const mlDiscoveryPath = path.join(pyRuntimeDir, "supervisor.json");
-const mlRequired = /^(1|true|yes)$/i.test(process.env.RUKE_ML_REQUIRED || "");
-
-function hasCommand(cmd) {
-  const probe = spawnSync(isWin ? "where" : "which", [cmd], { stdio: "ignore" });
-  return probe.status === 0;
-}
-
-function uvVersion() {
-  if (!hasCommand("uv")) return "";
-  const out = spawnSync("uv", ["--version"], { encoding: "utf8" });
-  return out.status === 0 ? String(out.stdout || "").trim() : "";
-}
-
-function setupFingerprint() {
-  // Setup is cached against exactly the inputs that can invalidate it: the
-  // committed lock, the pinned interpreter, and the platform. A changed lock or
-  // a changed interpreter forces a re-sync; nothing else does.
-  const h = crypto.createHash("sha256");
-  for (const f of ["uv.lock", ".python-version", "pyproject.toml"]) {
-    const p = path.join(pyProject, f);
-    h.update(fs.existsSync(p) ? fs.readFileSync(p) : Buffer.from(`<absent:${f}>`));
-  }
-  h.update(`|${process.platform}|${process.arch}|${uvVersion() || "no-uv"}`);
-  return h.digest("hex").slice(0, 16);
-}
-
-function pythonEnvReady(interpreterPath) {
-  // A venv that exists but cannot run is a CORRUPT install, not a ready one:
-  // verify by executing it, then confirm the package actually imports.
-  const probe = spawnSync(interpreterPath, ["-c", "import ruke_ml.supervisor, sys; print(sys.version.split()[0])"], {
-    encoding: "utf8",
-    cwd: pyProject,
-    env: { ...process.env, PYTHONPATH: pyProject },
-  });
-  if (probe.status !== 0) return null;
-  return String(probe.stdout || "").trim().split(/\s+/)[0] || "unknown";
-}
-
-function capabilityExtras() {
-  // Which optional families name code this backend can actually execute is declared in
-  // python-backend/pyproject.toml ([tool.ruke] capability_extras), not here: a new pinned
-  // extra becomes part of startup the moment it is declared, and the DECLARED-ONLY
-  // families (sentence-transformers, pyannote, qwen) are never synced, so startup cannot
-  // accidentally pull torch or claim a capability it has not run.
-  try {
-    const text = fs.readFileSync(path.join(pyProject, "pyproject.toml"), "utf8");
-    const block = text.match(/^capability_extras\s*=\s*\[([^\]]*)\]/m);
-    if (!block) return [];
-    return [...block[1].matchAll(/"([^"]*)"|'([^']*)'/g)]
-      .map((m) => (m[1] ?? m[2] ?? "").trim())
-      .filter((name) => /^[a-z0-9][a-z0-9_-]*$/.test(name));
-  } catch {
-    return [];
-  }
-}
-
-let pyInterpreter = (process.env.RUKE_PYTHON || "").trim();
-let mlSetupNote = "";
-if (!pyProjectExists) {
-  mlSetupNote = "python-backend/pyproject.toml is absent - capability backend unavailable";
-} else {
-  const fp = setupFingerprint();
-  const stampPath = path.join(pyRuntimeDir, `setup-node-${fp}.json`);
-  if (!pyInterpreter) {
-    const probed = pythonEnvReady(venvPython);
-    if (probed && fs.existsSync(stampPath)) {
-      pyInterpreter = venvPython;
-      mlSetupNote = `project venv reused (offline start, python ${probed})`;
-    }
-  }
-  if (!pyInterpreter) {
-    const uv = uvVersion();
-    if (uv) {
-      const extras = capabilityExtras();
-      console.log(
-        `[dev-supervisor] syncing local Python environment (uv, fingerprint ${fp}, ` +
-          `capability extras: ${extras.length ? extras.join(", ") : "none declared"})...`,
-      );
-      fs.mkdirSync(pyRuntimeDir, { recursive: true });
-      // --inexact matters: this venv is the one the pinned adapter stack was validated
-      // against, so sync adds/updates exactly what the lock declares for the extras above
-      // and never prunes a package the lock happens not to name.
-      const args = ["sync", "--project", pyProject, "--inexact"];
-      for (const name of extras) args.push("--extra", name);
-      const sync = spawnSync("uv", args, { cwd: pyProject, stdio: "inherit" });
-      const probed = pythonEnvReady(venvPython);
-      if (sync.status === 0 && probed) {
-        fs.writeFileSync(
-          stampPath,
-          JSON.stringify({ fingerprint: fp, uv, python: probed, platform: `${process.platform}-${process.arch}`, syncedAt: new Date().toISOString() }, null, 2),
-        );
-        pyInterpreter = venvPython;
-        mlSetupNote = `uv sync OK - python ${probed}; heavy model families stay uninstalled until the quality gate selects them`;
-      } else if (probed) {
-        // The interpreter answers even though the lock/sync step failed. Reusing it is the
-        // truthful option; claiming "no usable .venv" when 197 tests run inside it is not.
-        // No stamp is written, so the next start retries the sync instead of freezing the
-        // degraded state into the offline fast path.
-        pyInterpreter = venvPython;
-        mlSetupNote =
-          `uv sync failed (uv exit ${sync.status}) but the project venv still imports ruke_ml - ` +
-          `reusing it with no setup stamp; fix the lock and this retry clears itself`;
-      } else {
-        mlSetupNote =
-          `uv sync failed (uv exit ${sync.status}) and no project venv can import ruke_ml - ` +
-          `capability backend will be reported as not_configured`;
-      }
-    } else if (pythonEnvReady(venvPython)) {
-      pyInterpreter = venvPython;
-      mlSetupNote = "uv not installed but a working project venv exists - reusing it (offline start)";
-    } else if (hasCommand("python")) {
-      const probed = pythonEnvReady("python");
-      if (probed) {
-        pyInterpreter = "python";
-        mlSetupNote = `uv not found: using system python ${probed} for the stdlib supervisor only (heavy families need uv sync)`;
-      } else {
-        mlSetupNote = "no interpreter can import ruke_ml - capability backend will be reported as not_configured";
-      }
-    } else {
-      mlSetupNote = "neither uv nor python is on PATH - capability backend will be reported as not_configured";
-    }
-  }
-}
-if (pyInterpreter && !pythonEnvReady(pyInterpreter)) {
-  console.log(`[dev-supervisor] RUKE_PYTHON=${pyInterpreter} cannot import ruke_ml - ignoring the override.`);
-  pyInterpreter = "";
-  mlSetupNote = "RUKE_PYTHON override could not import ruke_ml";
-}
-if (mlSetupNote) console.log(`[dev-supervisor] python: ${mlSetupNote}`);
 
 // ---------------------------------------------------------------- teardown
 // Every child this supervisor ever spawns (cargo during the build,
@@ -377,135 +234,6 @@ if (!fs.existsSync(rustBin)) {
 // ---------------------------------------------------------------- bridge secret
 const bridgeSecret = crypto.randomBytes(24).toString("hex");
 
-// ---------------------------------------------------------------- start: python supervisor
-// Started BEFORE ruke-server on purpose: Rust discovers the supervisor through the
-// discovery record (port + per-run secret file) at startup, so the capability surface
-// is armed before the first chat turn can ask for it.
-let ml = null;   // { url, token, port, pid, proc }
-
-function readDiscovery() {
-  try {
-    const d = JSON.parse(fs.readFileSync(mlDiscoveryPath, "utf8"));
-    if (!Number.isInteger(d.port) || d.port <= 0 || !d.secret_file) return null;
-    return d;
-  } catch {
-    return null;
-  }
-}
-
-function mlHealth(port) {
-  return new Promise((resolve) => {
-    const req = http.get(
-      { host: "127.0.0.1", port: Number(port), path: "/health", timeout: 1000 },
-      (res) => {
-        let body = "";
-        res.setEncoding("utf8");
-        res.on("data", (c) => { body += c; });
-        res.on("end", () => {
-          if (res.statusCode !== 200) return resolve(null);
-          try {
-            resolve(JSON.parse(body));
-          } catch {
-            resolve(null);
-          }
-        });
-      },
-    );
-    req.on("error", () => resolve(null));
-    req.on("timeout", () => {
-      req.destroy();
-      resolve(null);
-    });
-  });
-}
-
-if (pyInterpreter) {
-  fs.mkdirSync(pyRuntimeDir, { recursive: true });
-  const stale = readDiscovery();
-  if (stale) {
-    const alive = (() => {
-      try {
-        process.kill(stale.pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    })();
-    if (alive && (await mlHealth(stale.port))) {
-      if (mlRequired) {
-        die(`an ML supervisor is already serving pid ${stale.pid} on 127.0.0.1:${stale.port}; refusing to start a second one.`);
-      }
-      console.log(`[dev-supervisor] python: an ML supervisor is already running (pid ${stale.pid}, port ${stale.port}) - reusing it, not spawning another.`);
-      let token = "";
-      try {
-        token = fs.readFileSync(stale.secret_file, "utf8").trim();
-      } catch { /* the owner may have rotated it; capability calls will then report unauthenticated */ }
-      ml = { url: `http://127.0.0.1:${stale.port}`, token, secretFile: stale.secret_file,
-             port: stale.port, pid: stale.pid, proc: null, owned: false };
-    } else {
-      // Stale record only: our own pid check failed or nothing answers on that port.
-      // Deleting it is safe because the record is a pointer, never the data itself.
-      fs.rmSync(mlDiscoveryPath, { force: true });
-    }
-  }
-  if (!ml) {
-    const mlIdleTtl = (process.env.RUKE_ML_IDLE_TTL_S || "120").trim();
-    const sup = spawn(pyInterpreter, ["-m", "ruke_ml.supervisor", "--port", "0", "--host", "127.0.0.1",
-                                      "--discovery", mlDiscoveryPath, "--idle-ttl", mlIdleTtl], {
-      cwd: pyProject,
-      stdio: "inherit",
-      env: {
-        ...process.env,
-        RUKE_REPO_ROOT: root,
-        WEBUI_DATA_DIR: dataDir,
-        RUKE_PY_RUNTIME_DIR: pyRuntimeDir,
-        PYTHONPATH: pyProject,
-      },
-    });
-    children.add(sup);
-    sup.on("error", (err) => {
-      console.error("[dev-supervisor] failed to start the Python supervisor:", err);
-      if (mlRequired) teardown(1);
-    });
-    sup.on("exit", (code, signal) => {
-      if (tearingDown || !ml) return;
-      if (mlRequired) {
-        console.error(`[dev-supervisor] Python supervisor exited (${signal ?? code}); RUKE_ML_REQUIRED is set, stopping.`);
-        teardown(signal ? 128 : (code || 1));
-      } else {
-        console.error(`[dev-supervisor] Python supervisor exited (${signal ?? code}); capability features are unavailable this run, chat continues.`);
-        ml = null;
-      }
-    });
-    const discovered = await waitForValue(() => Promise.resolve(readDiscovery()), 20_000, 150);
-    if (discovered) {
-      const snap = await waitForValue(() => mlHealth(discovered.port), 20_000, 200);
-      if (snap) {
-        let token = "";
-        try {
-          token = fs.readFileSync(discovered.secret_file, "utf8").trim();
-        } catch (e) {
-          console.error(`[dev-supervisor] could not read the ML secret file ${discovered.secret_file}: ${e.message}`);
-        }
-        ml = { url: `http://127.0.0.1:${discovered.port}`, token, secretFile: discovered.secret_file,
-               port: discovered.port, pid: sup.pid, proc: sup, owned: true };
-        const heavy = (snap.heavy_imports_at_startup || []).length;
-        console.log(
-          `[dev-supervisor] Python supervisor ready on 127.0.0.1:${discovered.port} (pid ${sup.pid}, ` +
-            `state ${snap.state}, heavy imports at startup: ${heavy}, idle TTL ${mlIdleTtl}s).`,
-        );
-      }
-    }
-    if (!ml) {
-      const msg = "the Python supervisor did not publish a discovery record and answer /health within 20 s";
-      if (mlRequired) die(msg);
-      console.error(`[dev-supervisor] ${msg} - capability features are reported as not_configured for this run.`);
-    }
-  }
-} else if (mlRequired) {
-  die(`RUKE_ML_REQUIRED is set but the capability backend could not be prepared (${mlSetupNote || "unknown reason"}).`);
-}
-
 // ---------------------------------------------------------------- readiness
 async function waitFor(probe, timeoutMs, intervalMs = 250) {
   const deadline = Date.now() + timeoutMs;
@@ -572,18 +300,6 @@ const rust = spawn(rustBin, [], {
     RUKE_BACKEND_PORT: backendPort,
     RUKE_BROWSER_BRIDGE_BASE_URL: `http://127.0.0.1:${nextPort}`,
     RUKE_BROWSER_BRIDGE_SECRET: bridgeSecret,
-      // Rust owns every Python call: it resolves the supervisor URL, the discovery
-      // record and the per-run secret file. The browser never sees the token, and Next
-      // does not hold a second capability credential.
-      ...(ml
-        ? {
-            RUKE_ML_URL: ml.url,
-            RUKE_ML_TOKEN: ml.token,
-            RUKE_ML_SECRET_FILE: ml.secretFile,
-            RUKE_ML_DISCOVERY: mlDiscoveryPath,
-            RUKE_ML_PID: String(ml.pid),
-          }
-        : {}),
   },
 });
 children.add(rust);
@@ -645,38 +361,9 @@ console.log(
     "Press Ctrl+C to stop RUKE.",
 );
 
-// ---------------------------------------------------------------- engine update check
-// B5 final decision (2026-11-22): every `npm run dev` checks the engines' STABLE
-// channels in the BACKGROUND and records findings beside the pins in
-// .data/python/engine-updates.json. The check is spawned DETACHED and unref'd, is
-// deliberately NOT in `children` (teardown kills exactly the supervised stack, and
-// a read-only finished check must never be in that set), writes its own log file,
-// and startup never waits on it. It installs NOTHING: a finding is a line in a
-// JSON report; stage+validate happens separately, so the working version survives
-// active jobs, offline states and failed updates. Opt out: RUKE_ENGINE_UPDATES=0.
-if (process.env.RUKE_ENGINE_UPDATES !== "0") {
-  const engineScript = path.join(root, "scripts", "engine-updates.mjs");
-  const engineLog = path.join(root, ".data", "python", "engine-updates.log");
-  if (fs.existsSync(engineScript)) {
-    try {
-      fs.mkdirSync(path.dirname(engineLog), { recursive: true });
-      const log = fs.openSync(engineLog, "a");
-      const check = spawn(process.execPath, [engineScript], {
-        cwd: root,
-        stdio: ["ignore", log, log],
-        detached: true,
-        windowsHide: true,
-        env: { ...process.env },
-      });
-      fs.closeSync(log); // the child holds its own inherited handle
-      check.unref();     // startup never waits on the check; it finishes on its own
-      console.log("[dev-supervisor] engine stable-channel check started in background (report: .data/python/engine-updates.json).");
-    } catch {
-      // A background nicety: if the spawn itself fails, say so and carry on.
-      console.log("[dev-supervisor] engine update check could not start; startup is unaffected.");
-    }
-  }
-}
+// 2026-12-10: the engine stable-channel check (scripts/engine-updates.mjs)
+// belonged to the Python engine manifest, so the detached background check
+// left with it.
 
 // First child out wins: whatever died (crash or Ctrl+C cascade) tears the
 // other down too, so `npm run dev` never leaves a half-up backend.

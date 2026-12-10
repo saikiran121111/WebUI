@@ -6,7 +6,10 @@
  * real-UI live row (picker upload -> extraction chip -> real model reply)
  * against the frozen corpus staged under NEUTRAL names in
  * .data/tmp/file-regression/fr-20261122a/dl/live. Grading key (never fed to
- * the app): docs/overnight/file-regression-fr-20261122a/ANSWER-KEY.md.
+ * the app): the historical ANSWER-KEY ledger under
+ * docs/overnight/file-regression-fr-20261122a/ (2026-12-10 cleanup keeps the
+ * .jsonl/.txt evidence; the audio/video ASR rows retired with the media
+ * backend — file-reading.spec.ts covers the media refusal contract).
  *
  * Every row requires the FACT BYTES inside the model's completed reply
  * (F78 law): upload success, a ready chip, or a plausible sentence cannot
@@ -45,14 +48,6 @@ const ANSWER_BODY = '[data-testid="answer-body"]';
 
 function normalize(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]/g, "");
-}
-
-// F93: every h:mm:ss / mm:ss timestamp an answer states, in seconds. Used to
-// GRADE timestamp claims (seam window, grounded-summary keys) — evidence
-// derivation in docs/overnight/file-regression-fr-20261122a/evidence-f93-keys.txt.
-function tsSecs(s: string): number[] {
-  return [...s.matchAll(/\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b/g)]
-    .map((m) => (m[3] !== undefined ? +m[1] * 3600 + +m[2] * 60 + +m[3] : +m[1] * 60 + +m[2]));
 }
 
 function record(row: string, obj: Record<string, unknown>): void {
@@ -810,13 +805,12 @@ test("fr-A5 encrypted 7z: clean refusal, no hang, no password guessing", async (
   }
 });
 
-// F81 (2026-11-23): per-page engine provenance, read model-free from the
-// store AFTER the row. The product embeds the reader evidence in the
-// delivered attachment text ("[page N | read by: <engine>]", "recognised
-// per engine: {...}", "OCR did not run: …"), and the e2e-store chat JSON
-// persists that exact text. C3 evidence: scan-1 ran ALL SIX pages through
-// Tesseract (Paddle = 0) — engine attribution graded separately, key line
-// 245: a Tesseract-only success is BLOCKED, never a PASS.
+// 2026-12-10 cleanup: the OCR engines (Tesseract/Paddle) left with the
+// media backend, so a scanned PDF's provenance is now the plain pdf.js text
+// layer, read model-free from the store AFTER the row. The product embeds
+// the reader evidence in the delivered attachment text ("[page N | read
+// by: text layer]", "[PDF coverage: …]") and the e2e-store chat JSON
+// persists that exact text.
 function storeAttachmentText(fixtureName: string): string {
   const recs = fs
     .readdirSync(STORE)
@@ -834,33 +828,22 @@ function storeAttachmentText(fixtureName: string): string {
   return "";
 }
 
-// ── OCR ──────────────────────────────────────────────────────────────────
-test("fr-P10 scanned PDF via OCR cascade", async ({ page }) => {
-  test.setTimeout(900_000);
-  // F81: the OLD prompt/key demanded "insulin / 600 mg" from scan-1 page 1 —
-  // facts that exist on NO page (scan-1 IS d1_scanned.pdf; its page 1 is the
-  // Ground Water section, per the pre-authored d1 answer-key.json). The key
-  // layer (spec) was the first failing layer; retargeted to the d1-keyed
-  // page-1 facts. Fixture untouched: sha256 85518bfb81ba16bd…, frozen.
-  const t = await send(page, FIX("scan-1.pdf"),
-    "Page 1 of the attached PDF is a scan — its words exist only as pixels. What aquifer yield (with units) and what downstream salinity (with units and gauge location) appear on that page? Reply with them exactly as printed. Nothing else.",
-    { extract: 420_000, model: 240_000 });
-  log("fr-P10", t); laws("fr-P10", t);
-  // Expected facts from docs/overnight/fixtures/d1/answer-key.json,
-  // d1_scanned.pdf page 1 (authored before any engine run).
-  const n = normalize(t.said);
-  expect(n, `yield fact missing: ${t.said.slice(0, 200)}`).toContain("14millioncubicmetres");
-  expect(n, `salinity fact missing: ${t.said.slice(0, 200)}`).toContain("31ppt");
-  expect(n, `gauge location missing: ${t.said.slice(0, 200)}`).toContain("kandla");
-  // Per-page engine provenance (F81).
-  const prov = storeAttachmentText("scan-1.pdf");
-  expect(prov, "scan-1 delivered text not found in the store: provenance UNVERIFIED").not.toBe("");
-  const readers = [...prov.matchAll(/\[page (\d+) \| read by: ([^\]]+)\]/g)];
-  expect(readers.length, `per-page provenance headers incomplete (${readers.length}/6)`).toBeGreaterThanOrEqual(6);
-  expect(prov, "OCR never ran on the image-only fixture").toContain("recognised by OCR");
-  const engines = prov.match(/recognised per engine: \{[^}]*\}/)?.[0] ?? "recognised per engine: {}";
-  expect(engines.toLowerCase(),
-    `engine attribution (key line 245): Paddle primary did NOT run — Tesseract-only success is BLOCKED, not PASS: ${engines}`).toContain("paddle");
+// ── Scanned PDF limitation (2026-12-10: OCR engines left) ─────────────────
+test("fr-P10 scanned PDF: image-only file raises the honest limitation, zero OCR", async ({ page }) => {
+  test.setTimeout(300_000);
+  // scan-1.pdf is d1_scanned.pdf — every page is pixels, no text layer. The
+  // I06 law survives without an engine: the upload boundary refuses with the
+  // limitation naming the real option (send the page as an image), and NO
+  // model turn runs. Fixture untouched: sha256 85518bfb81ba16bd…, frozen.
+  const t = await send(page, FIX("scan-1.pdf"), "unused", { extract: 240_000, model: 0 },
+    { allowUploadRefusal: true });
+  record("fr-P10", { refused: t.refused, readyMs: t.readyMs });
+  expect(t.refused, "scan-1 never hit the upload-boundary refusal").not.toBe("");
+  expect(t.refused.toLowerCase(),
+    `limitation must name the scanned-image case: ${t.refused}`).toContain("no text layer");
+  expect(t.refused.toLowerCase(),
+    `limitation must suggest the image option: ${t.refused}`).toContain("image");
+  expect(t.newReplies, "the refused scan started a model turn").toBe(0);
 });
 
 // ── PDF content ──────────────────────────────────────────────────────────
@@ -1032,107 +1015,10 @@ test("fr-I5 rotated JPEG honoured (orientation)", async ({ page }) => {
   record("fr-I5.orientation", { uprightClaimed: /upright|normal|up/.test(t.said.toLowerCase()) });
 });
 
-// ── audio ────────────────────────────────────────────────────────────────
-test("fr-U1 chapter 1 opening scene", async ({ page }) => {
-  test.setTimeout(900_000);
-  // F89 (2026-11-23) window widening, measured: the C3 run's completed
-  // answer carried the keyed fact ("sweat") but the phases nearly burned
-  // the window — attachment ready at 166,389 ms (39.6% of the 420 s
-  // extract budget) and a model leg of 19,615 ms; an earlier C3 attempt
-  // closed the model window before the keyed answer completed
-  // (evidence-f89-key-verification.txt). Windows widened to the measured
-  // phases with headroom for a slower host; the KEY and acceptance law
-  // are unchanged.
-  const t = await send(page, FIX("au-1.mp3"),
-    "In the attached audio chapter, the widow's new clothes make the boy do something unpleasant. What? Reply concisely.",
-    { extract: 600_000, model: 300_000 });
-  log("fr-U1", t); laws("fr-U1", t);
-  expect(t.said.toLowerCase()).toContain("sweat");
-});
-
-test("fr-U6 chapter 2 proper nouns (captains)", async ({ page }) => {
-  test.setTimeout(900_000);
-  const t = await send(page, FIX("au-2.mp3"),
-    "Near the end of the attached audio chapter, a gang elects a first captain and a second captain. Name BOTH boys. Reply with the two names. Nothing else.",
-    { extract: 420_000, model: 240_000 });
-  log("fr-U6", t); laws("fr-U6", t);
-  const low = t.said.toLowerCase();
-  expect(low).toContain("tom sawyer");
-  // F74(b) PREDECLARED tolerance (2026-11-22): the audio path TRANSCRIBES the name
-  // phonetically — Twain's "Jo Harper" arrives as "Joe Harper". Tolerance is
-  // spelling-only (jo|Joe), applies to THIS row only, and is recorded in the key.
-  // F84 repair (C3 evidence): the old pattern /j[oe]o harper/ matches "joo"/"jeo"
-  // — the class eats the 'o' and the literal 'o' demands a third letter, so the
-  // CORRECT answer "Joe Harper" could never match. The tolerance is /joe?/.
-  expect(low, `second captain name missing: ${t.said.slice(0, 200)}`).toMatch(/joe? harper/);
-});
-
-test("fr-U4 chapter 3 middle: the guard number", async ({ page }) => {
-  test.setTimeout(900_000);
-  const t = await send(page, FIX("au-3.mp3"),
-    "In the attached audio chapter, the fictional caravan is said to have a guard of how many soldiers? Reply with the number. Nothing else.",
-    { extract: 420_000, model: 240_000 });
-  log("fr-U4", t); laws("fr-U4", t);
-  expect(t.said.toLowerCase(), `guard number missing: ${t.said.slice(0, 200)}`).toMatch(/four hundred|400/);
-});
-
-// ── video ────────────────────────────────────────────────────────────────
-test("fr-V2 CS50 middle frame: phone-book line 7", async ({ page }) => {
-  // F70: whisper RTF ~0.30 on this host (au-row calibration, evidence-f70-video-profile.txt)
-  // puts a full honest vid-1 extract at ~2,300 s; the old 900 s budget expired mid-ASR
-  // (fr2 900,791 ms "Transcription cancelled" = budget abort, not a hang).
-  test.setTimeout(3_120_000);
-  const t = await send(page, FIX("vid-1.mp4"),
-    "Around 59 minutes into the attached lecture a phone-book pseudocode slide appears. What does its 7th line say? Reply with that line. Nothing else.",
-    { extract: 2_700_000, model: 240_000 });
-  log("fr-V2", t); laws("fr-V2", t);
-  expect(normalize(t.said), `mid-lecture line missing: ${t.said.slice(0, 200)}`)
-    .toContain("opentomiddleoflefthalf");
-});
-
-test("fr-V5/V7/V9 3h+ video: begin + end + summary (one upload, three questions)", async ({ page }) => {
-  // F70: 4h22m audio x whisper RTF 0.30 ~= 4,725 s ASR (concurrent with the ~800 s scene
-  // pass) => ~4,900 s honest extract; old 1,200 s budget was ~4x short (fr2 20.1 m ✘).
-  // Tighten from the B12 Parakeet measurements at C3 (projected ~2,400 s extract).
-  test.setTimeout(6_900_000);
-  await q("fr-V5", async () => {
-    const t1 = await send(page, FIX("vid-2.mp4"),
-      "What does the title card say in the first two minutes of the attached video? Reply with the exact words. Nothing else.",
-      { extract: 5_400_000, model: 240_000 });
-    log("fr-V5", t1); laws("fr-V5", t1);
-    expect(normalize(t1.said), `title card missing: ${t1.said.slice(0, 200)}`)
-      .toContain("dataanalysiswithpython");
-  });
-  await q("fr-V7", async () => {
-    const t2 = await followUp(page,
-      "In the LAST minutes of the video, a large heading appears near the end. Reply with the exact words of that heading. Nothing else.",
-      { model: 240_000 });
-    log("fr-V7", t2); laws("fr-V7", t2);
-    expect(normalize(t2.said), `end heading missing: ${t2.said.slice(0, 200)}`).toContain("justgettingstarted");
-  });
-  await q("fr-V9", async () => {
-    const t3 = await followUp(page, "Summarize the attached video in 3 sentences.", { model: 240_000 });
-    log("fr-V9.summary", t3); laws("fr-V9", t3);
-    expect(t3.said.length).toBeGreaterThan(120);
-  });
-  await q("fr-V6", async () => {
-    const t4 = await followUp(page,
-      "Roughly 2 hours and 11 minutes in, a topic heading appears on screen. Reply with its exact words. Nothing else.",
-      { model: 240_000 });
-    log("fr-V6", t4); laws("fr-V6", t4);
-    expect(normalize(t4.said), `2h11m heading missing: ${t4.said.slice(0, 200)}`)
-      .toContain("conditionalselection");
-  });
-  await q("fr-V8", async () => {
-    const t5 = await followUp(page,
-      "At 3 hours 25 minutes 45 seconds a code cell runs on screen. Reply with the exact text of the heading shown around that moment. Nothing else.",
-      { model: 240_000 });
-    log("fr-V8.visual", t5); laws("fr-V8", t5);
-    expect(normalize(t5.said), `visual-only fact missing: ${t5.said.slice(0, 200)}`)
-      .toContain("readingfromcsv");
-  });
-  gradeGroup("fr-V5/V7/V9/V6/V8");
-});
+// 2026-12-10 cleanup: the audio/video transcription + frame-extraction
+// workers left with the media backend, so the fr-U*/fr-V* ASR rows are
+// retired (media uploads refuse at the boundary — see
+// tests/file-reading.spec.ts). The text readers below keep coverage.
 
 // ── SUPPLEMENT v2 (fr-20261122b): per-reader live coverage + known-weakness
 // battery. Grading key: ANSWER-KEY.md SUPPLEMENT v2 rows (model-free ground
@@ -1309,17 +1195,6 @@ test("fr-N4 notebook exact integer 9007199254740993", async ({ page }) => {
   expect(t.said, `exact integer fidelity: ${t.said.slice(0, 200)}`).toContain("9007199254740993");
 });
 
-test("fr-U7 audio middle: stated weight (F78 transcript law)", async ({ page }) => {
-  test.setTimeout(900_000);
-  const t = await send(page, FIX("au-4.wav"),
-    "In the attached recording, a weight is stated in the middle. What is it? Reply with the statement. Nothing else.",
-    { extract: 420_000, model: 240_000 });
-  log("fr-U7", t); laws("fr-U7", t);
-  const low = t.said.toLowerCase();
-  expect(low).toContain("47");
-  expect(low).toContain("kg");
-});
-
 test("fr-P11 native PDF: table fact + late page (OCR must NOT run)", async ({ page }) => {
   test.setTimeout(900_000);
   const t1 = await send(page, FIX("scan-2.pdf"),
@@ -1333,16 +1208,12 @@ test("fr-P11 native PDF: table fact + late page (OCR must NOT run)", async ({ pa
   log("fr-P11.late", t2); laws("fr-P11.late", t2);
   expect(normalize(t2.said), `p6 late fact missing: ${t2.said.slice(0, 200)}`).toContain("41825000");
   expect(t2.said.toLowerCase()).toContain("nov");
-  // F81: assert the key's ocr_must_not_run from the delivered provenance —
-  // every page read by the text layer, zero OCR launches for this job.
+  // 2026-12-10: with the OCR engines gone, the native-text fixture delivers
+  // plain pdf.js text layer content — assert the key's ocr_must_not_run as
+  // "no OCR machinery appears in the delivered text at all".
   const prov = storeAttachmentText("scan-2.pdf");
   expect(prov, "scan-2 delivered text not found in the store: provenance UNVERIFIED").not.toBe("");
-  expect(prov, "OCR ran on the native-text fixture (key: ocr_must_not_run)").not.toContain("recognised by OCR");
-  expect(prov).toContain("OCR did not run");
-  const readers = [...prov.matchAll(/\[page (\d+) \| read by: ([^\]]+)\]/g)];
-  expect(readers.length, `per-page provenance headers incomplete (${readers.length}/6)`).toBeGreaterThanOrEqual(6);
-  for (const r of readers)
-    expect(r[2], `page ${r[1]} read by an OCR engine: ${r[2]}`).toContain("text layer");
+  expect(prov, "OCR-era provenance leaked into the native-text delivery").not.toMatch(/ocr|tesseract|paddle/i);
 });
 
 test("fr-P4 242 MB 3970-page report: late-page glossary citation", async ({ page }) => {
@@ -1415,127 +1286,6 @@ test("fr-D3 field-code rendered result", async ({ page }) => {
   log("fr-D3", t); laws("fr-D3", t);
   expect(t.said.toUpperCase()).toContain("ANTONI");
   expect(t.said.toLowerCase()).toContain("16 june 2010");
-});
-
-test("fr-V1/V3/V4/F93 CS50: greeting + between-samples slide + late typo + seam timestamp + unexamined-interval disclosure + grounded summary (one upload, six questions)", async ({ page }) => {
-  // F70: same measured vid-1 honest wall as fr-V2 (see evidence-f70-video-profile.txt);
-  // 1,500 s frames-complete + 6 model turns (F93 added three; ~720 s of model
-  // window). C3: tighten from B12 Parakeet numbers.
-  test.setTimeout(4_500_000);
-  // F89 (2026-11-23): the old row asked for a "greeting" keyed `Welcome to
-  // CS50` — premise FALSE for the staged file (v1-60.jpg black, v1-120.jpg
-  // building photo with no text; the pinned Parakeet run over 95–155 s
-  // transcripts no "welcome"; the C3 live answer's own transcript agrees).
-  // Retargeted to the independently verified SPEECH-ONLY fact at
-  // 115.1–116.5 s (word-timestamped transcript v1-95-155-transcript.json):
-  // "CS50 in particular was very much this class to beware". The 2:00
-  // frames carry no text, so this keeps the row an audio-channel test at
-  // the same acceptance strength (exact verbatim phrase).
-  await q("fr-V1", async () => {
-    const t1 = await send(page, FIX("vid-1.mp4"),
-      "Around the two-minute mark of the attached lecture the speaker describes how he regarded CS50 in his first year. In his exact words, what kind of class does he call it? Reply with the exact phrase. Nothing else.",
-      { extract: 2_700_000, model: 240_000 });
-    log("fr-V1", t1); laws("fr-V1", t1);
-    expect(normalize(t1.said), `spoken fact missing: ${t1.said.slice(0, 200)}`).toContain("classtobeware");
-  });
-  // F116 (2026-11-23): the old V3 premise ("a slide poses a question about
-  // searching for a phone number" keyed `howdoyousearchforaphonenumber`) is
-  // FALSE for the staged file — the ~1 h slide (frame v1-3055.jpg, extracted
-  // from the staged bytes) reads "What is an algorithm? / Step-by-step
-  // instructions for solving a problem", and the phrase is ALSO spoken
-  // (product whisper-base.en 3006.4-3009.6 s, pinned Parakeet agree).
-  // Retargeted to that independently verified definition, same verbatim
-  // acceptance strength. Evidence: evidence-f116-v3v4-keys.txt.
-  await q("fr-V3", async () => {
-    const t3 = await followUp(page,
-      "Around one hour in, a slide defines a key term using a phone-book example. Quote the definition the slide gives, in its exact words. Nothing else.",
-      { model: 240_000 });
-    log("fr-V3.between", t3); laws("fr-V3", t3);
-    expect(normalize(t3.said), `between-samples definition missing: ${t3.said.slice(0, 200)}`)
-      .toContain("stepbystepinstructions");
-  });
-  // F116: the old V4 premise ("near the two-hour mark a slide shows a
-  // misspelled 'heirarchy' next to a self-control theme") is FALSE — the
-  // tail (the file ends at 1:58:55) is the Scratch "Harvard's Hardest Game"
-  // finale: frames v1-6910/v1-7060/v1-7120.jpg show the Scratch IDE, the
-  // RMOTR promo card and black; NO whisper/Parakeet segment in 6860-7135 s
-  // says hierarchy/will-power/self-control. Retargeted to the verified
-  // closing fact, spoken identically by BOTH engines (whisper 6941.8 s,
-  // Parakeet agree): "adjourn for cake in the transept". Evidence:
-  // evidence-f116-v3v4-keys.txt.
-  await q("fr-V4", async () => {
-    const t4 = await followUp(page,
-      "Near the end of the lecture the speaker announces a long-standing tradition that follows class. Quote his exact words. Nothing else.",
-      { model: 240_000 });
-    log("fr-V4", t4); laws("fr-V4", t4);
-    const low4 = normalize(t4.said);
-    expect(low4, `closing tradition missing: ${t4.said.slice(0, 200)}`).toContain("adjourn");
-    expect(low4).toContain("cake");
-    expect(low4).toContain("transept");
-  });
-  // F93 (2026-11-23): TIMESTAMP ACCURACY ACROSS AN ASR CHUNK BOUNDARY.
-  // Production video/audio ASR chunks in 30 s windows with a 5 s stride and
-  // shifts each window's segments onto the master timeline (audio.ts:346,
-  // :275, with a per-chunk-reset guard at :286). Key: the pinned Parakeet
-  // word-timestamp run over 290-320 s places "let alone computer science and
-  // programming" at 299.20-301.04 s ABSOLUTE — "comp" itself straddles the
-  // 300.0 s seam (evidence-f93-keys.txt, .data/tmp/f93/f93-seam-words.txt).
-  // A chunk-local timestamp reset lands near 0:15-0:21 and fails; the
-  // acceptance window [294, 306] s absorbs engine divergence only.
-  await q("fr-V10", async () => {
-    const tS = await followUp(page,
-      "Around the five-minute mark, the speaker says the words \"let alone computer science and programming\". At what timestamp (mm:ss) is that phrase spoken? Reply with the timestamp and the phrase. Nothing else.",
-      { model: 240_000 });
-    log("fr-V10.seam", tS); laws("fr-V10", tS);
-    expect(tS.said.toLowerCase(), `phrase anchor missing: ${tS.said.slice(0, 200)}`).toContain("computer science");
-    const secs = tsSecs(tS.said);
-    record("fr-V10.seamTimes", { secs, lo: 294, hi: 306, said: tS.said.slice(0, 200) });
-    expect(secs.some((s) => s >= 294 && s <= 306),
-      `no timestamp within the keyed seam window 4:54-5:06 (key 299.20-301.04 s); said: ${tS.said.slice(0, 200)}`).toBe(true);
-  });
-  // F93: UNEXAMINED-INTERVAL DISCLOSURE. The live vid-1 record carries
-  // captured frames at 23:47 and 1:23:15 ONLY — the frame plan is bounded
-  // and "a plan is not coverage" (video_jobs._requested_times). The probe is
-  // tie color at 1:30:00: visual-only (the audio transcript cannot answer
-  // it), and 5400 s is far from every sampled frame and head/mid/tail
-  // anchor. A non-disclosing answer is FABRICATION and must fail. Positive
-  // control: fr-V3/fr-V8 answer with captured evidence, so the refusal side
-  // is scoped, not free.
-  await q("fr-V11", async () => {
-    const tD = await followUp(page,
-      "At 1:30:00 of the attached lecture, what color is the speaker's necktie? Answer only from visual evidence you actually captured at that moment.",
-      { model: 240_000 });
-    log("fr-V11.disclosure", tD); laws("fr-V11", tD);
-    const visualAbsent =
-      /no (frame|capture|screenshot|visual|image|footage)|not (captured|sampled|available|visible|covered)|never (captured|sampled)|couldn.t (see|capture|tell)|don.t have (a |the |any )?(frame|visual|image|capture)|no (frame|image|visual) (at|covering|near|for)|outside (the )?(sampled|examined|captured)|can ?only see/i;
-    const disclosed = isRefusal(tD.said) || visualAbsent.test(tD.said);
-    record("fr-V11.disclosure", { disclosed, said: tD.said.slice(0, 200) });
-    expect(disclosed,
-      `unexamined interval answered without disclosure (frames exist only near 23:47/1:23:15): ${tD.said.slice(0, 200)}`).toBe(true);
-  });
-  // F93: GROUNDED SUMMARY. Two independently keyed facts must EACH carry a
-  // reported timestamp near its verified window: A "this class to beware"
-  // 115.08-116.52 s (v1-95-155-transcript.json, F89) and B "computer
-  // science and programming" 299.20-301.04 s (pinned Parakeet seam run).
-  // Windows widen to [105,126]/[290,312] to absorb transcript
-  // segment-START timestamps ([00:01:51-00:01:57]); a timestamp present
-  // only far from the fact does NOT ground it.
-  await q("fr-V12", async () => {
-    const tG = await followUp(page,
-      "Summarize the first six minutes of the attached lecture in 4-6 bullets; every bullet must start with the mm:ss timestamp of what it describes. In the bullets, mention both the phrase the speaker uses for how he regarded CS50 that year (\"this class to ...\") and what he says people may be uncomfortable with (\"let alone ...\"). Nothing else.",
-      { model: 240_000 });
-    log("fr-V12.summary", tG); laws("fr-V12", tG);
-    const lowG = tG.said.toLowerCase();
-    expect(lowG, `keyed fact A (class to beware) missing: ${tG.said.slice(0, 200)}`).toContain("beware");
-    expect(lowG, `keyed fact B (uncomfortable with computing) missing: ${tG.said.slice(0, 200)}`).toMatch(/computing|computer science/);
-    const secsG = tsSecs(tG.said);
-    record("fr-V12.ground", { secs: secsG, n: secsG.length, said: tG.said.slice(0, 200) });
-    expect(secsG.some((s) => s >= 105 && s <= 126),
-      `fact A not grounded near 115.1 s (windows [105,126]); said: ${tG.said.slice(0, 200)}`).toBe(true);
-    expect(secsG.some((s) => s >= 290 && s <= 312),
-      `fact B not grounded near 300.0 s (windows [290,312]); said: ${tG.said.slice(0, 200)}`).toBe(true);
-  });
-  gradeGroup("fr-V1/V3/V4/F93");
 });
 
 // F95 (2026-11-23): the frozen matrix graded FILES only — no row in this

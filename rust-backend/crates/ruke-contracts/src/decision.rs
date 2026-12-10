@@ -5,15 +5,16 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Exact spelling set from `RENDERER_MODES` (order preserved).
-/// `3d_asset` / `cad_blueprint` were retired 2026-11-06 (Ruke plan Phase 4):
-/// the spellings no longer parse, so saved conversations holding their fences
-/// (`scene3d`/`asset3d`/`threejs`/`cad`) fall through to the read-only
-/// compatibility card in the WebUI instead of a 3D/CAD viewer.
-/// `anatomy` was retired 2026-11-07 by user directive (the route grew out of
-/// that same architecture-design feature); ```anatomy fences now render the
-/// same compatibility card.
-pub const RENDERER_MODE_STRS: [&str; 7] = [
+/// The single chat mode from `RENDERER_MODES` (2026-12-09 cleanup: the
+/// artifact renderers — Excel/Docs/Pdf/Ppt/Chart/HtmlRender and the retired
+/// 3D/CAD/anatomy spellings — are gone; the one plain-chat mode remains).
+pub const RENDERER_MODE_STRS: [&str; 1] = ["standard_chat"];
+
+/// Legacy read-boundary spellings (`LEGACY_MODES` in `lib/decision/types.ts`):
+/// conversations saved before 2026-12-09 carry `decisionMode: "excel" |
+/// "docs" | "pdf" | "ppt" | "chart" | "html_render"`; every legacy value
+/// reads as `standard_chat` so old messages keep parsing.
+const LEGACY_MODE_STRS: [&str; 7] = [
     "excel",
     "docs",
     "pdf",
@@ -25,86 +26,45 @@ pub const RENDERER_MODE_STRS: [&str; 7] = [
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RendererMode {
-    #[serde(rename = "excel")]
-    Excel,
-    #[serde(rename = "docs")]
-    Docs,
-    #[serde(rename = "pdf")]
-    Pdf,
-    #[serde(rename = "ppt")]
-    Ppt,
-    #[serde(rename = "chart")]
-    Chart,
-    #[serde(rename = "html_render")]
-    HtmlRender,
     #[serde(rename = "standard_chat")]
     StandardChat,
 }
 
 impl RendererMode {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Excel => "excel",
-            Self::Docs => "docs",
-            Self::Pdf => "pdf",
-            Self::Ppt => "ppt",
-            Self::Chart => "chart",
-            Self::HtmlRender => "html_render",
-            Self::StandardChat => "standard_chat",
-        }
+        "standard_chat"
     }
 
-    /// Mirror of `isRendererMode`: unknown spellings are simply not a mode.
+    /// Mirror of `isRendererMode`: case-insensitive legacy read; unknown
+    /// spellings are simply not a mode.
     pub fn parse(value: &str) -> Option<RendererMode> {
-        RENDERER_MODE_STRS
+        let lowered = value.to_ascii_lowercase();
+        LEGACY_MODE_STRS
             .iter()
-            .position(|m| *m == value)
-            .map(|i| match i {
-                0 => Self::Excel,
-                1 => Self::Docs,
-                2 => Self::Pdf,
-                3 => Self::Ppt,
-                4 => Self::Chart,
-                5 => Self::HtmlRender,
-                _ => Self::StandardChat,
-            })
+            .any(|m| *m == lowered)
+            .then_some(Self::StandardChat)
     }
 
-    /// `RENDERER_MODES.filter((m) => m !== mode)` — order preserved.
+    /// `RENDERER_MODES.filter((m) => m !== mode)` — the single mode leaves
+    /// an empty list.
     pub fn disable_validators_for(mode: RendererMode) -> Vec<RendererMode> {
-        RENDERER_MODE_STRS
-            .iter()
-            .filter_map(|m| RendererMode::parse(m))
-            .filter(|m| *m != mode)
-            .collect()
+        let _ = mode;
+        Vec::new()
     }
 }
 
-/// mode → single core skill in ./.cskills/ (mirror of `MODE_SKILL`; the TS
-/// table is pinned by `mode_tables_match_typescript_baseline`).
+/// mode -> single core skill (mirror of `MODE_SKILL`; the 2026-12-09
+/// cleanup removed the `.cskills` tier, so no mode loads a skill).
 pub fn mode_skill(mode: RendererMode) -> Option<&'static str> {
-    match mode {
-        RendererMode::Excel => Some("xlsx"),
-        RendererMode::Docs => Some("docx"),
-        RendererMode::Pdf => Some("pdf"),
-        RendererMode::Ppt => Some("pptx"),
-        RendererMode::Chart => None,
-        RendererMode::HtmlRender => Some("html-viewer"),
-        RendererMode::StandardChat => None,
-    }
+    let _ = mode;
+    None
 }
 
-/// mode → the ONE code fence its renderer accepts (`MODE_FENCE`).
+/// mode -> the ONE code fence its renderer accepts (`MODE_FENCE`; null =
+/// no fence).
 pub fn mode_fence(mode: RendererMode) -> Option<&'static str> {
-    match mode {
-        RendererMode::Excel => Some("xlsx"),
-        RendererMode::Docs => Some("docx"),
-        RendererMode::Pdf => Some("html"),
-        RendererMode::Ppt => Some("pptx"),
-        RendererMode::Chart => Some("chart"),
-        RendererMode::HtmlRender => Some("html"),
-        RendererMode::StandardChat => None,
-    }
+    let _ = mode;
+    None
 }
 
 /// JS `JSON.stringify` number rendering: a double with no fractional part
@@ -206,9 +166,26 @@ mod tests {
             assert_eq!(json, format!("\"{s}\""));
             assert_eq!(serde_json::from_str::<RendererMode>(&json).unwrap(), m);
         }
-        // "3d_asset"/"cad_blueprint" retired 2026-11-06 (Ruke plan Phase 4)
-        // and "anatomy" retired 2026-11-07 (user directive): the old
-        // spellings must no longer parse to any mode.
+        // 2026-12-09: the artifact modes collapsed to the one plain-chat
+        // mode. Legacy spellings (LEGACY_MODES) read as standard_chat at
+        // the read boundary, case-insensitively; the retired 3D/CAD/anatomy
+        // spellings and unknown words parse to no mode.
+        for legacy in [
+            "excel",
+            "docs",
+            "pdf",
+            "ppt",
+            "chart",
+            "html_render",
+            "Excel",
+            "HTML_Render",
+        ] {
+            assert_eq!(
+                RendererMode::parse(legacy),
+                Some(RendererMode::StandardChat),
+                "legacy read parity for {legacy:?}"
+            );
+        }
         for bad in [
             "Internal",
             "standard-chat",
@@ -229,55 +206,27 @@ mod tests {
 
     #[test]
     fn mode_tables_match_typescript_baseline() {
-        // Frozen snapshot of MODE_SKILL / MODE_FENCE in lib/decision/types.ts.
-        let skill: [(&str, Option<&str>); 7] = [
-            ("excel", Some("xlsx")),
-            ("docs", Some("docx")),
-            ("pdf", Some("pdf")),
-            ("ppt", Some("pptx")),
-            ("chart", None),
-            ("html_render", Some("html-viewer")),
-            ("standard_chat", None),
-        ];
-        let fence: [(&str, Option<&str>); 7] = [
-            ("excel", Some("xlsx")),
-            ("docs", Some("docx")),
-            ("pdf", Some("html")),
-            ("ppt", Some("pptx")),
-            ("chart", Some("chart")),
-            ("html_render", Some("html")),
-            ("standard_chat", None),
-        ];
-        for (i, s) in RENDERER_MODE_STRS.iter().enumerate() {
-            let m = RendererMode::parse(s).unwrap();
-            assert_eq!(mode_skill(m), skill[i].1, "MODE_SKILL[{i}]");
-            assert_eq!(mode_fence(m), fence[i].1, "MODE_FENCE[{i}]");
-        }
+        // Frozen snapshot of MODE_SKILL / MODE_FENCE in lib/decision/types.ts
+        // (2026-12-09: the single mode loads no skill and names no fence).
+        assert_eq!(mode_skill(RendererMode::StandardChat), None);
+        assert_eq!(mode_fence(RendererMode::StandardChat), None);
     }
 
     #[test]
-    fn disable_validators_excludes_only_active_mode_in_order() {
-        let dv = RendererMode::disable_validators_for(RendererMode::Excel);
+    fn disable_validators_is_empty_for_the_single_mode() {
         assert_eq!(
-            dv.iter().map(|m| m.as_str()).collect::<Vec<_>>(),
-            vec![
-                "docs",
-                "pdf",
-                "ppt",
-                "chart",
-                "html_render",
-                "standard_chat"
-            ]
+            RendererMode::disable_validators_for(RendererMode::StandardChat),
+            Vec::new()
         );
     }
 
     #[test]
     fn envelope_serialization_field_order_null_and_omission_golden() {
-        let env = DecisionEnvelope::passthrough(RendererMode::Excel, "make a spreadsheet");
+        let env = DecisionEnvelope::passthrough(RendererMode::StandardChat, "make a spreadsheet");
         let json = serde_json::to_string(&env).unwrap();
         assert_eq!(
             json,
-            r#"{"active_mode":"excel","confidence":1,"decided_by":"repair-passthrough","stripped_prompt":"make a spreadsheet","skill_to_load":"xlsx","allowed_code_fence":"xlsx","disable_validators":["docs","pdf","ppt","chart","html_render","standard_chat"],"enable_validator":"excel","task_constraints":[],"extracted_entities":[],"lfm_latency_ms":0}"#
+            r#"{"active_mode":"standard_chat","confidence":1,"decided_by":"repair-passthrough","stripped_prompt":"make a spreadsheet","skill_to_load":null,"allowed_code_fence":null,"disable_validators":[],"enable_validator":"standard_chat","task_constraints":[],"extracted_entities":[],"lfm_latency_ms":0}"#
         );
 
         // Optional diagnostics: ABSENT (not null) when never set; explicit

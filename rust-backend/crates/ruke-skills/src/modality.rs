@@ -260,7 +260,11 @@ pub fn detect_blocked_reason(skill_markdown: &str, meta: Option<&Value>) -> Opti
 
     // (B) Hard protocol evidence - prose-independent.
     if any(&PROTOCOL_EVIDENCE, skill_markdown) {
-        return if unknown_capability { None } else { Some(BLOCKED_REASON) };
+        return if unknown_capability {
+            None
+        } else {
+            Some(BLOCKED_REASON)
+        };
     }
     if unknown_capability {
         return None;
@@ -325,7 +329,11 @@ mod tests {
             "uses Midjourney for art",
             "now stable diffusion renders the poster",
         ] {
-            assert_eq!(detect_blocked_reason(md, None), Some(BLOCKED_REASON), "{md}");
+            assert_eq!(
+                detect_blocked_reason(md, None),
+                Some(BLOCKED_REASON),
+                "{md}"
+            );
         }
     }
 
@@ -339,7 +347,11 @@ mod tests {
             "generate AI images with a script",
             "text-to-image pipeline",
         ] {
-            assert_eq!(detect_blocked_reason(md, None), Some(BLOCKED_REASON), "{md}");
+            assert_eq!(
+                detect_blocked_reason(md, None),
+                Some(BLOCKED_REASON),
+                "{md}"
+            );
         }
     }
 
@@ -388,7 +400,11 @@ mod tests {
             "POST https://api.openai.com/v1/images/generations",
             "---\nname: demo\nrequires: image-generation\n---\nBody.",
         ] {
-            assert_eq!(detect_blocked_reason(md, None), Some(BLOCKED_REASON), "{md}");
+            assert_eq!(
+                detect_blocked_reason(md, None),
+                Some(BLOCKED_REASON),
+                "{md}"
+            );
         }
     }
 
@@ -396,20 +412,32 @@ mod tests {
     fn declared_capabilities_are_authoritative() {
         let md_plain = "Summarize the sheet.";
         assert_eq!(
-            detect_blocked_reason(md_plain, Some(&json!({ "requiredCapabilities": ["image-generation"] }))),
+            detect_blocked_reason(
+                md_plain,
+                Some(&json!({ "requiredCapabilities": ["image-generation"] }))
+            ),
             Some(BLOCKED_REASON)
         );
         assert_eq!(
-            detect_blocked_reason(md_plain, Some(&json!({ "requiredCapabilities": ["Image Generation"] }))),
+            detect_blocked_reason(
+                md_plain,
+                Some(&json!({ "requiredCapabilities": ["Image Generation"] }))
+            ),
             Some(BLOCKED_REASON)
         );
         assert_eq!(
-            detect_blocked_reason(md_plain, Some(&json!({ "requiredCapabilities": ["image_generator"] }))),
+            detect_blocked_reason(
+                md_plain,
+                Some(&json!({ "requiredCapabilities": ["image_generator"] }))
+            ),
             Some(BLOCKED_REASON)
         );
         // An unrelated declaration does not erase the body's own evidence.
         assert_eq!(
-            detect_blocked_reason("Use DALL-E if you like.", Some(&json!({ "requiredCapabilities": ["web-browsing"] }))),
+            detect_blocked_reason(
+                "Use DALL-E if you like.",
+                Some(&json!({ "requiredCapabilities": ["web-browsing"] }))
+            ),
             Some(BLOCKED_REASON)
         );
         assert_eq!(
@@ -417,7 +445,9 @@ mod tests {
             None
         );
         assert_eq!(
-            declared_capabilities(Some(&json!({ "requiredCapabilities": ["video-api", "nonsense"] }))),
+            declared_capabilities(Some(
+                &json!({ "requiredCapabilities": ["video-api", "nonsense"] })
+            )),
             vec!["video-generation"]
         );
         assert_eq!(declared_capabilities(None), Vec::<&str>::new());

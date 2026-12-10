@@ -4,10 +4,14 @@
  * Layer 1 — extraction: every fixture goes straight to /api/files/extract and
  *   must come back with its marker in hand. This is the fast half, and it tells
  *   us whether a failure belongs to the extractor or to the model.
+ *   Audio/video fixtures are REFUSED early with the capability note (2026-12-10:
+ *   the transcription / frame-extraction workers left with the media backend),
+ *   so they get a 422 + the note, never a transcript or frames.
  * Layer 2 — the model actually reads it: upload through the real UI, send a
  *   prompt, and require the reply to contain that fixture's own marker string.
  *   A model that never saw the file cannot guess a per-extension marker, so a
- *   pass is proof the bytes reached it.
+ *   pass is proof the bytes reached it. Media uploads stop at the errored chip
+ *   naming the limitation, with no model turn.
  *
  * Fixtures come from scripts/make-fixtures.mjs. Run the suite where you can
  * watch it:  npx playwright test tests/file-reading.spec.ts --headed
@@ -50,23 +54,17 @@ function promptFor(fx: Fixture, marker: string): string {
   switch (fx.category) {
     case "image":
       return `Read the text written in the attached image. Reply with exactly YES followed by that text, or NO if the image is unreadable. Nothing else.`;
-    case "video":
-      return `Read the text burned into the attached video. Reply with exactly YES followed by that text, or NO if you cannot see any text. Nothing else.`;
-    case "audio":
-      return `Listen to the attached audio and reply with exactly YES followed by the codeword that is spoken, or NO if you cannot hear it. Nothing else.`;
     default:
       return `Read the attached file and reply with exactly YES followed by its marker string, or NO if the file is unreadable. Nothing else.`;
   }
 }
 
-/** Per-category patience: whisper on first use and video frame sampling are slow.
- *  Model deadlines also cover the bounded retry (2 attempts), and the local
+/** Model deadlines also cover the bounded retry (2 attempts), and the local
  *  model occasionally streams a pathologically long turn under suite load
- *  (observed: text turn >120 s, video turn >150 s — stream still healthy,
- *  just slow). Budgets below are 2x model deadline + extraction + slack. */
+ *  (observed: text turn >120 s — stream still healthy, just slow). Budgets
+ *  below are 2x model deadline + extraction + slack. Media uploads are refused
+ *  at pick/extract time, so they need no worker patience. */
 function timeoutsFor(fx: Fixture) {
-  if (fx.category === "audio") return { extract: 300_000, model: 180_000, test: 600_000 };
-  if (fx.category === "video") return { extract: 120_000, model: 180_000, test: 520_000 };
   if (fx.category === "image") return { extract: 60_000, model: 150_000, test: 380_000 };
   return { extract: 60_000, model: 150_000, test: 380_000 };
 }
@@ -142,20 +140,25 @@ test.describe("extraction API", () => {
       );
 
       const body = await resp.json().catch(() => null);
+
+      if (fx.category === "audio" || fx.category === "video") {
+        // Early refusal contract: 422 + the capability note, and NO transcript,
+        // frames, or processing job behind it.
+        expect(resp.status(), `media extract should be refused: ${body?.error ?? "(no body)"}`).toBe(422);
+        expect(body?.error, `missing capability note for ${fx.file}`).toMatch(
+          new RegExp(`${fx.category} — this app reads text, documents and images`),
+        );
+        expect(body.transcript, "refused media produced a transcript").toBeUndefined();
+        expect(body.frames, "refused media produced frames").toBeUndefined();
+        return;
+      }
+
       expect(resp.status(), `extract failed: ${body?.error ?? "(no response body)"}`).toBe(200);
       expect(body, "no JSON from the extract route").not.toBeNull();
 
       switch (fx.category) {
         case "image":
           expect(body.dataUrl, "image produced no data url").toMatch(/^data:image\//);
-          break;
-        case "video":
-          expect(body.frames?.length, "video produced no frames").toBeGreaterThan(0);
-          expect(body.frames[0].dataUrl, "frame had no image data").toMatch(/^data:image\//);
-          break;
-        case "audio":
-          expect(body.transcript, "audio produced no transcript").toBeTruthy();
-          expect(normalize(body.transcript)).toContain(normalize(fx.expect!));
           break;
         default:
           expect(body.text, "file produced no text").toBeTruthy();
@@ -172,6 +175,27 @@ test.describe("the model reads the file", () => {
     test.setTimeout(t.test);
 
     test(`${fx.file} → the reply contains its own marker`, async ({ page }) => {
+      if (fx.category === "audio" || fx.category === "video") {
+        // The real UI refuses the pick with the capability note on the chip —
+        // zero model turn, zero worker.
+        await page.goto("/");
+        await page.setInputFiles(FILE_INPUT, file);
+        const chip = page.locator(CHIP).last();
+        await expect(chip).toBeVisible();
+        const deadline = Date.now() + t.extract;
+        let status = "";
+        while (Date.now() < deadline) {
+          status = (await chip.getAttribute("data-status").catch(() => null)) ?? "";
+          if (status === "error") break;
+          await new Promise(r => setTimeout(r, 250));
+        }
+        expect(status, `media upload never reached the honest error chip: ${status}`).toBe("error");
+        expect(
+          (await chip.getAttribute("title")) ?? "",
+          `chip note for ${fx.file} must name the media limitation`,
+        ).toMatch(new RegExp(`${fx.category} — this app reads text, documents and images`));
+        return;
+      }
       // The extraction API test above proves the server-side text is exact.
       // The local model occasionally truncates the tail of a reply and drops
       // the marker's last characters (observed: "…RTF-7Q" for "…RTF-7QX9") —

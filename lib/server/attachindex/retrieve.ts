@@ -12,16 +12,6 @@ export interface Evidence {
   /** Formatted passages, chronological, each with a [HH:MM:SS] header when timed. */
   text: string;
   chunkIdxs: number[];
-  /** Timestamps of winning chunks — the chat route picks nearest keyframes. */
-  frameAts: number[];
-  /**
-   * F152: unit ordinals the winning passages STATE in their own text
-   * (`[page 12 | …]`, `### page 12`, `### slide 3`). The pairing key for
-   * labelled document frames, whose `at` is a page/slide ordinal, not
-   * seconds — a frame is served only for a passage that names its unit, so
-   * a chart's picture never rides with an unrelated page's text.
-   */
-  pageCues: number[];
   truncated: boolean;
   /**
    * I20: how many ranked candidates this turn's budget (or the demote list)
@@ -40,56 +30,41 @@ export interface Evidence {
 }
 
 /**
- * D-058 (F28): a reranker only reorders candidates it was GIVEN. This record
- * says what actually reordered the evidence, so the turn can print it instead
- * of implying a neural ranker ran when it did not. `mode` is copied from what
- * the engine reported about itself, never from what the caller asked for.
+ * D-058 (F28) / D-068: this record says what determined the evidence order, so
+ * the turn prints it instead of implying a neural ranker ran when it did not.
+ * 2026-12-10: the Python `rerank` capability and its Rust job route
+ * (`POST /api/ruke/ml/job`) were removed with the media backend, so no engine
+ * scores candidates any more — the fused order stands and `reason` says so.
+ * The Rust turn owner (`rust-backend/crates/ruke-attach/src/turn.rs`) mirrors
+ * the `[ranking: ...]` line byte-for-byte, so `RERANK_NO_ROUTE_REASON` lives
+ * here, runtime-neutral, naming the owner's own route.
  */
 export interface RerankReport {
   /**
-   * What actually determined the order this turn. `neural` means an engine
-   * scored the candidates and its order was used; `rrf_only` means the fused
-   * order stands and says why. `engine` is the name the ENGINE reported about
-   * itself, never the name the caller asked for.
+   * What determined the order this turn. `rrf_only` means the fused order
+   * stands; `structural_selection` means the source's own structure ordered
+   * it (time range, spine block). There is no `neural` mode any more — no
+   * rerank engine is deployed.
    */
-  mode: "neural" | "not_attempted" | "structural_selection" | "rrf_only" | "engine_refused" | "engine_failed";
-  engine?: string;
+  mode: "not_attempted" | "structural_selection" | "rrf_only";
   candidates: number;
   scored: number;
   unscored: number;
   changed: number;
   reason?: string;
-  note?: string;
 }
+
+/**
+ * D-068: the honest reason a turn reports when THIS retrieval owner has no
+ * route to a neural reranker at all. Byte-identical to `NO_RERANK_ROUTE` in
+ * `rust-backend/crates/ruke-attach/src/turn.rs`.
+ */
+export const RERANK_NO_ROUTE_REASON =
+  "this retrieval owner has no neural rerank route in this deployment";
 
 export interface RankedEvidence extends Evidence {
   rerank: RerankReport;
 }
-
-/** One candidate handed to a neural reranker. */
-export interface RerankCandidate {
-  idx: number;
-  text: string;
-}
-
-/**
- * The rerank stage: it receives the top candidates (already truncated to the
- * size the engine can actually see) and returns the order the engine reports,
- * or null/`reason` when it could not run. A stage must never throw into the
- * retrieval path: retrieval has a working lexical owner, and a failing neural
- * stage is a report, not an outage.
- */
-export type RerankStage = (
-  query: string,
-  candidates: RerankCandidate[],
-) => Promise<{
-  order: Array<{ idx: number; score: number }>;
-  engine?: string;
-  note?: string;
-  reason?: string;
-  /** True when the stage chose not to run (config off, nothing to score). */
-  skipped?: boolean;
-} | null>;
 
 /**
  * F09b: a partial dot product over the SHORTER of two vectors is not a
@@ -195,27 +170,9 @@ function pack(
       return h ? `${h}\n${c.text}` : c.text;
     })
     .join("\n\n");
-  const frameAts = picked
-    .map(i => chunks[i].startSec)
-    .filter((n): n is number => n != null);
-  // F152: unit ordinals stated inside the winning passages themselves — the
-  // pairing key for labelled document frames (page axis, never seconds).
-  const pageCues: number[] = [];
-  const cueSeen = new Set<number>();
-  for (const i of picked) {
-    for (const m of chunks[i].text.matchAll(/(?:\[page |### page |### slide )(\d+)/g)) {
-      const n = Number(m[1]);
-      if (Number.isFinite(n) && !cueSeen.has(n)) {
-        cueSeen.add(n);
-        pageCues.push(n);
-      }
-    }
-  }
   return {
     text,
     chunkIdxs: picked,
-    frameAts,
-    pageCues,
     truncated,
     dropped,
     vectorMode: vectors?.mode ?? "lexical_only",
@@ -234,9 +191,7 @@ export interface RetrieveOpts extends RoutedQuery {
 
 /**
  * A ranked candidate field, before any budget is applied. Split out of
- * `retrieveEvidence` so an async neural rerank stage can reorder the SAME
- * field it was shown, and so the synchronous byte-exact path below stays
- * byte-exact.
+ * `retrieveEvidence` so the synchronous byte-exact path stays byte-exact.
  *
  * `rankable` is the structural guard: a time-range or spine-range selection is
  * ordered by the source's own structure (chronological reading order), not by
@@ -406,49 +361,6 @@ export function evidenceFromRanked(index: LoadedIndex, ranked: Ranked, opts: Ret
 }
 
 /**
- * Reorder the ranked field by a neural order, WITHOUT touching the rest of the
- * field. The scored candidates get fresh, strictly descending priorities that
- * all sit above every unscored candidate, and the unscored tail keeps its own
- * relative order. This is deliberately not a re-scoring: scores from two
- * different engines are not comparable, only orders within one engine's own
- * output are.
- *
- * Returns the number of candidates whose position actually moved.
- */
-export function applyNeuralOrder(
-  ranked: Ranked,
-  order: Array<{ idx: number; score: number }>,
-  windowSize: number,
-): { ranked: Ranked; changed: number } {
-  const valid = order.filter(c =>
-    Number.isInteger(c.idx) && ranked.priority.has(c.idx) && Number.isFinite(c.score),
-  );
-  const values = [...ranked.priority.values()];
-  const max = values.length ? Math.max(...values) : 0;
-  if (!valid.length || !(max > 0)) return { ranked, changed: 0 };
-
-  const before = [...ranked.priority.entries()].sort((a, b) => b[1] - a[1]).map(([i]) => i);
-  const next = new Map(ranked.priority);
-  // Every scored candidate gets a value strictly above the whole existing
-  // field, in the engine's own order. The unscored tail keeps its ORIGINAL
-  // value, so it keeps its own relative order and sits below the scored ones.
-  // This is an order transplant, not a re-scoring: numbers from two different
-  // engines are never compared.
-  valid.forEach((c, position) => {
-    next.set(c.idx, max * (1 + (valid.length - position) / (windowSize + 1)));
-  });
-
-  const after = [...next.entries()].sort((a, b) => b[1] - a[1]).map(([i]) => i);
-  const beforePos = new Map(before.map((i, p) => [i, p]));
-  let changed = 0;
-  after.forEach((id, p) => {
-    const q = beforePos.get(id);
-    if (q === undefined || q !== p) changed += 1;
-  });
-  return { ranked: { ...ranked, priority: next }, changed };
-}
-
-/**
  * Hybrid retrieval over a loaded index. `queryVec` is embedded by the caller
  * (keeps this function pure/synchronous for tests). Modes:
  *  - point_qa:   cosine top-20 + BM25 top-20 -> RRF -> top-K seeds -> ±1 neighbors
@@ -457,121 +369,33 @@ export function applyNeuralOrder(
  *  - sequential: chunks in `range`, chronological
  *
  * This is the SYNCHRONOUS owner: it is what the Rust mirror and the byte-exact
- * fixtures compare against, and it does not change when a neural reranker is
- * present or absent.
+ * fixtures compare against. The `rerank` record states, honestly, that the
+ * fused order stands because no neural rerank engine is deployed (or that the
+ * source's own structure ordered this selection).
  */
 export function retrieveEvidence(
   index: LoadedIndex,
   query: string,
   queryVec: number[],
   opts: RetrieveOpts,
-): Evidence {
-  return evidenceFromRanked(index, rankCandidates(index, query, queryVec, opts), opts);
-}
-
-/**
- * D-058: the same retrieval, plus one optional neural rerank stage that
- * reorders the top of the candidate field BEFORE the budget packs it.
- *
- * What this is not: it cannot recover evidence the candidate stage already
- * dropped, it does not re-embed anything, and it never replaces the lexical
- * owner. Every failure path returns the RRF order and says why, so the turn
- * marker reports the ranker that actually ran.
- */
-export async function retrieveEvidenceWithRerank(
-  index: LoadedIndex,
-  query: string,
-  queryVec: number[],
-  opts: RetrieveOpts,
-  stage: RerankStage,
-  windowSize: number,
-): Promise<RankedEvidence> {
+): RankedEvidence {
   const ranked = rankCandidates(index, query, queryVec, opts);
-  const fieldSize = ranked.priority.size;
-  if (!ranked.rankable) {
-    return {
-      ...evidenceFromRanked(index, ranked, opts),
-      rerank: {
+  const rerank: RerankReport = ranked.rankable
+    ? {
+        mode: "not_attempted",
+        candidates: ranked.priority.size,
+        scored: 0,
+        unscored: ranked.priority.size,
+        changed: 0,
+        reason: RERANK_NO_ROUTE_REASON,
+      }
+    : {
         mode: "structural_selection",
         candidates: 0,
         scored: 0,
         unscored: 0,
         changed: 0,
         reason: ranked.unrankableReason,
-      },
-    };
-  }
-  if (windowSize < 2 || fieldSize < 2) {
-    return {
-      ...evidenceFromRanked(index, ranked, opts),
-      rerank: {
-        mode: "not_attempted",
-        candidates: fieldSize,
-        scored: 0,
-        unscored: 0,
-        changed: 0,
-        reason: "fewer than two candidates were ranked, so there is nothing to reorder",
-      },
-    };
-  }
-
-  const ordered = [...ranked.priority.entries()]
-    .filter(([i]) => i >= 0 && i < index.chunks.length)
-    .sort((a, b) => b[1] - a[1]);
-  const window = ordered.slice(0, windowSize);
-  const report: RerankReport = {
-    mode: "rrf_only",
-    candidates: window.length,
-    scored: 0,
-    unscored: window.length,
-    changed: 0,
-  };
-  if (!window.length) {
-    report.reason = "no candidate survived the candidate stage";
-    return { ...evidenceFromRanked(index, ranked, opts), rerank: report };
-  }
-
-  let stageOut: Awaited<ReturnType<RerankStage>> = null;
-  try {
-    stageOut = await stage(
-      query,
-      window.map(([i]) => ({ idx: i, text: index.chunks[i].text })),
-    );
-  } catch (err: unknown) {
-    report.mode = "engine_failed";
-    report.reason =
-      err && typeof err === "object" && "message" in err
-        ? String((err as { message: unknown }).message)
-        : "the rerank stage threw";
-    return { ...evidenceFromRanked(index, ranked, opts), rerank: report };
-  }
-
-  if (!stageOut || stageOut.skipped) {
-    report.mode = "not_attempted";
-    report.reason = stageOut?.reason ?? "no neural reranker was available for this turn";
-    return { ...evidenceFromRanked(index, ranked, opts), rerank: report };
-  }
-  report.engine = stageOut.engine;
-  report.note = stageOut.note;
-  if (!stageOut.order.length) {
-    report.mode = "engine_refused";
-    report.reason = stageOut.reason ?? "the reranker returned no order";
-    return { ...evidenceFromRanked(index, ranked, opts), rerank: report };
-  }
-
-  const applied = applyNeuralOrder(ranked, stageOut.order, window.length);
-  report.scored = stageOut.order.filter(c => ranked.priority.has(c.idx)).length;
-  report.unscored = Math.max(0, window.length - report.scored);
-  report.changed = applied.changed;
-  report.reason = stageOut.reason ?? report.reason;
-  if (applied.changed > 0) {
-    // Only say "neural" when the neural order really did determine this order.
-    report.mode = "neural";
-  } else if (!report.reason) {
-    report.reason =
-      stageOut.order.length > 1
-        ? "the neural order matched the fused order position-for-position"
-        : "the reranker scored a single candidate, so the order cannot change";
-  }
-  return { ...evidenceFromRanked(index, applied.ranked, opts), rerank: report };
+      };
+  return { ...evidenceFromRanked(index, ranked, opts), rerank };
 }

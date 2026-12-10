@@ -10,7 +10,7 @@
 //! - `sse/03` is a TS-recorded raw-TRANSPORT identity matrix. The Rust
 //!   forward pumps are byte-passthrough by construction (no decode), and the
 //!   relay framing identity under mid-code-point splits is pinned in
-//!   `browser_loop`'s unit tests; this test consumes the fixture's
+//!   `web_loop`'s unit tests; this test consumes the fixture's
 //!   invariants as a cross-engine contract check.
 
 mod common;
@@ -83,8 +83,10 @@ fn think_field_split_matrix_replays_cross_engine_vectors() {
         });
         if !literal_tag_text {
             assert!(
-                !content.contains("<think>") && !content.contains("</think>")
-                    && !reasoning.contains("<think>") && !reasoning.contains("</think>"),
+                !content.contains("<think>")
+                    && !content.contains("</think>")
+                    && !reasoning.contains("<think>")
+                    && !reasoning.contains("</think>"),
                 "delimiters never leak into a channel for texts without a code construct"
             );
         }

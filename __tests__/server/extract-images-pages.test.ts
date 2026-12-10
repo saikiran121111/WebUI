@@ -17,12 +17,69 @@
 import { afterAll, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import sharp from "sharp";
-import { ffmpegPath, imageToDataUrlFromPath } from "../../lib/server/extract/ffmpeg";
+import { imageToDataUrlFromPath } from "../../lib/server/extract/image";
 
-const execFileP = promisify(execFile);
+/**
+ * 2026-12-10: ffmpeg-static left with the media workers, so the pixel
+ * generators here are pure sharp/byte writers (no external encoder):
+ * `redPortrait` is the 1080x4000 raster, `writeGif` a minimal GIF89a
+ * (indexed colors, LZW runs of index 0) used to test the F67 frame law.
+ */
+async function redPortrait(file: string): Promise<void> {
+  const buf = await sharp({
+    create: { width: 1080, height: 4000, channels: 3, background: { r: 255, g: 0, b: 0 } },
+  }).png().toBuffer();
+  fs.writeFileSync(file, buf);
+}
+
+/** Minimal animated GIF89a: `frames` solid 64x64 index-0 frames. */
+function writeGif(file: string, frames: number): void {
+  const size = 64 * 64;
+  const out: number[] = [...Buffer.from("GIF89a", "ascii"), 64, 0, 64, 0, 0x87, 0, 0];
+  for (let i = 0; i < 256; i++) out.push(i, i, i); // global gray table
+  for (let f = 0; f < frames; f++) {
+    out.push(0x21, 4, 0x02, 0, 0, 0x00); // GCE: no disposal, transparent index 0
+    // 0x2c + left(2) + top(2) + width(2) + height(2) + packed(1) + LZW min(1)
+    out.push(0x2c, 0, 0, 0, 0, 64, 0, 0, 0, 0x00, 2);
+    // LZW over `size` zero indices: CLEAR, literals + growing dictionary,
+    // a mid-stream CLEAR at table full, then the tail + EOD, 12-bit LSB-first.
+    const codes: number[] = [2];
+    const table = new Map<string, number>();
+    let next = 4;
+    let cur = 0;
+    for (let i = 1; i < size; i++) {
+      const key = `${cur},${0}`;
+      if (table.has(key)) { cur = table.get(key)!; continue; }
+      codes.push(cur);
+      table.set(key, next++);
+      cur = 0;
+      if (next === 4096) { codes.push(2); table.clear(); next = 4; }
+    }
+    codes.push(cur, 3);
+    let width = 3;
+    let bitBuf = 0;
+    let bitCount = 0;
+    const data: number[] = [];
+    for (const c of codes) {
+      for (let b = 0; b < width; b++) {
+        bitBuf |= ((c >> b) & 1) << bitCount++;
+        if (bitCount === 8) { data.push(bitBuf); bitBuf = 0; bitCount = 0; }
+      }
+      // giflib grows when the next free slot reaches MaxCode (1<<width).
+      if (next === (1 << width) && width < 12) width++;
+      if (c === 2) width = 3;
+    }
+    if (bitCount > 0) data.push(bitBuf);
+    for (let i = 0; i < data.length; i += 255) {
+      out.push(Math.min(255, data.length - i), ...data.slice(i, i + 255));
+    }
+    out.push(0); // sub-block terminator
+  }
+  out.push(0x3b);
+  fs.writeFileSync(file, Buffer.from(out));
+}
+
 const FIX = path.join("docs", "overnight", "fixtures", "f78", "all-readers");
 const SCRATCH = fs.mkdtempSync(path.join(process.cwd(), ".data", "tmp", "f78img_"));
 afterAll(() => {
@@ -93,9 +150,8 @@ describe("HEVC HEIC/HEIF (wasm libheif fills libvips' missing libde265)", () => 
 
 describe("caps and honesty", () => {
   it("an extreme portrait is capped <=1280 BOTH sides, aspect intact", async () => {
-    const ff = await ffmpegPath();
     const src = path.join(SCRATCH, "tall.png");
-    await execFileP(ff, ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=1080x4000", "-frames:v", "1", src], { timeout: 60_000 });
+    await redPortrait(src);
     const r = await imageToDataUrlFromPath(src);
     const { info } = await sharp(pngOf(r.dataUrl)).raw().toBuffer({ resolveWithObject: true });
     expect(info.width).toBeLessThanOrEqual(1280);
@@ -107,9 +163,8 @@ describe("caps and honesty", () => {
   }, 120_000);
 
   it("a 12-frame GIF ships a bounded spread — `pages` is the TRUE total and the LAST frame is included (F67)", async () => {
-    const ff = await ffmpegPath();
     const src = path.join(SCRATCH, "many.gif");
-    await execFileP(ff, ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=64x64:duration=1.2:rate=10", src], { timeout: 60_000 });
+    writeGif(src, 12);
     const r = await imageToDataUrlFromPath(src);
     expect(r.pages, "honest total, not the cap").toBe(12);
     const ats = r.frames?.map(f => f.at) ?? [];
@@ -120,9 +175,8 @@ describe("caps and honesty", () => {
   }, 120_000);
 
   it("a 24-frame GIF (live fr-I3 fixture size) delivers the LAST frame at position 24", async () => {
-    const ff = await ffmpegPath();
     const src = path.join(SCRATCH, "many24.gif");
-    await execFileP(ff, ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=64x64:duration=2.4:rate=10", src], { timeout: 60_000 });
+    writeGif(src, 24);
     const r = await imageToDataUrlFromPath(src);
     expect(r.pages).toBe(24);
     const ats = r.frames?.map(f => f.at) ?? [];
@@ -179,17 +233,16 @@ describe("declared pixel dimensions (F68)", () => {
       const r = await imageToDataUrlFromPath(path.join(FIX, name));
       expect([r.width, r.height], name).toEqual([meta.width, meta.height]);
     }
-    const ff = await ffmpegPath();
     const src = path.join(SCRATCH, "tall-dims.png");
-    await execFileP(ff, ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=1080x4000", "-frames:v", "1", src], { timeout: 60_000 });
+    await redPortrait(src);
     const r = await imageToDataUrlFromPath(src);
     expect([r.width, r.height], "source dims survive the <=1280 delivery cap").toEqual([1080, 4000]);
   }, 120_000);
 });
 });
 
-describe("ffmpeg fallback", () => {
-  it("ICO — a container libvips cannot read — still decodes via the ffmpeg fallback", async () => {
+describe("ICO fallback", () => {
+  it("ICO — a container libvips cannot read — still decodes via the built-in decodeIco path", async () => {
     const r = await imageToDataUrlFromPath(path.join(FIX, "panel.ico"));
     expect(r.pages).toBe(1);
     expect(r.dataUrl).toMatch(/^data:image\/png/);

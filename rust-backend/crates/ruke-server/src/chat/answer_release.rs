@@ -224,11 +224,7 @@ fn fence_run(line: &str) -> Option<FenceRun> {
     if len < 3 {
         return None;
     }
-    Some(FenceRun {
-        ch,
-        len,
-        indent: i,
-    })
+    Some(FenceRun { ch, len, indent: i })
 }
 
 fn fence_closes(line: &str, open_ch: char, open_len: usize) -> bool {
@@ -564,7 +560,9 @@ pub fn diagnose_research_answer(text: &str, ids: &HashSet<String>, retrieved: bo
         unresolved,
         available,
         unsupported,
-        claims_research: ids.is_empty() && !retrieved && RE_RESEARCH_WORDING.is_match(&prose_view(&scan_markdown(text))),
+        claims_research: ids.is_empty()
+            && !retrieved
+            && RE_RESEARCH_WORDING.is_match(&prose_view(&scan_markdown(text))),
     }
 }
 
@@ -705,25 +703,35 @@ mod tests {
     }
 
     fn segment_cases() -> Vec<SegCase> {
-        let v: serde_json::Value =
-            serde_json::from_str(MATRIX_JSON).expect("matrix.json parses");
+        let v: serde_json::Value = serde_json::from_str(MATRIX_JSON).expect("matrix.json parses");
         serde_json::from_value(v["segments"]["cases"].clone()).expect("matrix segments cases array")
     }
 
     #[test]
     fn segmentation_reconstructs_input_and_pins_verbatim_bytes() {
         let cases: Vec<SegCase> = segment_cases();
-        assert!(cases.len() >= 8, "the segmentation matrix must stay non-trivial");
+        assert!(
+            cases.len() >= 8,
+            "the segmentation matrix must stay non-trivial"
+        );
         for c in &cases {
             let segs = scan_markdown(&c.text);
             let joined: String = segs.iter().map(|s| s.text.as_str()).collect();
-            assert_eq!(joined, c.text, "reconstruction law on segment case: {}", c.name);
+            assert_eq!(
+                joined, c.text,
+                "reconstruction law on segment case: {}",
+                c.name
+            );
             let verb: String = segs
                 .iter()
                 .filter(|s| s.verbatim)
                 .map(|s| s.text.as_str())
                 .collect();
-            assert_eq!(verb, c.verbatim, "verbatim bytes on segment case: {}", c.name);
+            assert_eq!(
+                verb, c.verbatim,
+                "verbatim bytes on segment case: {}",
+                c.name
+            );
         }
     }
 

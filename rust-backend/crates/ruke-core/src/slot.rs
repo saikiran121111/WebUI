@@ -56,7 +56,9 @@ impl InferenceSlot {
     /// (success, error, or cancellation).
     pub fn begin_guard(self: &Arc<Self>) -> UserTurnGuard {
         self.begin_user_turn();
-        UserTurnGuard { slot: Arc::clone(self) }
+        UserTurnGuard {
+            slot: Arc::clone(self),
+        }
     }
 
     pub fn user_turn_active(&self) -> bool {
@@ -91,7 +93,10 @@ impl InferenceSlot {
     /// RAII equivalent of the titles route's `finally { unregister }`.
     pub fn title_call(self: &Arc<InferenceSlot>, token: CancellationToken) -> TitleCallGuard {
         let id = self.register_title_call(token);
-        TitleCallGuard { slot: Arc::clone(self), id }
+        TitleCallGuard {
+            slot: Arc::clone(self),
+            id,
+        }
     }
 
     /// Parity of `waitForUserIdle(timeoutMs, stepMs = 1000)`: poll the
@@ -151,7 +156,10 @@ mod tests {
         assert!(!t1.is_cancelled() && !t2.is_cancelled());
 
         slot.begin_user_turn();
-        assert!(t1.is_cancelled() && t2.is_cancelled(), "titles yield to user turns");
+        assert!(
+            t1.is_cancelled() && t2.is_cancelled(),
+            "titles yield to user turns"
+        );
 
         drop(g1);
         drop(g2);
@@ -178,7 +186,11 @@ mod tests {
             let _g = s2.begin_guard();
             panic!("boom");
         }));
-        assert_eq!(slot.active_user_turns(), 0, "panic unwind released the turn");
+        assert_eq!(
+            slot.active_user_turns(),
+            0,
+            "panic unwind released the turn"
+        );
     }
 
     #[tokio::test]
@@ -207,7 +219,10 @@ mod tests {
     async fn wait_for_user_idle_returns_true_when_released_and_false_on_timeout() {
         let slot = Arc::new(InferenceSlot::new());
         // Idle immediately.
-        assert!(slot.wait_for_user_idle(Duration::from_millis(50), Duration::from_millis(5)).await);
+        assert!(
+            slot.wait_for_user_idle(Duration::from_millis(50), Duration::from_millis(5))
+                .await
+        );
 
         let s2 = Arc::clone(&slot);
         let releaser = tokio::spawn(async move {
@@ -219,11 +234,18 @@ mod tests {
         // "released while waiting" path is actually exercised.
         tokio::task::yield_now().await;
         assert!(slot.user_turn_active());
-        assert!(slot.wait_for_user_idle(Duration::from_millis(500), Duration::from_millis(5)).await);
+        assert!(
+            slot.wait_for_user_idle(Duration::from_millis(500), Duration::from_millis(5))
+                .await
+        );
         releaser.await.unwrap();
 
         // Timeout path.
         let _g = slot.begin_guard();
-        assert!(!slot.wait_for_user_idle(Duration::from_millis(20), Duration::from_millis(5)).await);
+        assert!(
+            !slot
+                .wait_for_user_idle(Duration::from_millis(20), Duration::from_millis(5))
+                .await
+        );
     }
 }

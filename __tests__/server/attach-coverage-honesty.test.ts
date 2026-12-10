@@ -103,14 +103,15 @@ describe("per-turn evidence blocks: completeness qualifies the local copy, never
     const msgs = messages();
     await buildAttachmentTurn(msgs as never[], 0, Q);
     const sys = systemBlocks(msgs).join("\n");
+    // 2026-12-10: the media-flavored sentences retired with the media
+    // backend — the retrieval block now carries the ONE generic §5k header
+    // (completeness qualifies the locally preserved copy) for every
+    // category, and the old over-claim stays gone. The P3a spine clauses
+    // remain owned by client.ts (pinned by the history-spine rows below).
     expect(sys).not.toContain("You are given this video's complete saved record");
     expect(sys).toContain(
-      "This video's complete saved record is kept locally and you are shown the parts of it that matter to this question",
+      'Passages relevant to this question, retrieved from "clip-h.mp4" (its complete text is preserved locally — the passages below are the parts the retrieval matched):',
     );
-    // P3a law preserved verbatim around the changed sentence.
-    expect(sys).toContain("its visuals and its speech are one thing");
-    expect(sys).toContain("never claim to have watched, seen or heard it yourself");
-    expect(sys).toContain("never attribute content to a particular frame");
     // Limitation instruction (L196) still present and now un-contradicted.
     expect(sys).toContain("state that you cannot see that part of the content clearly enough to answer it");
   });
@@ -119,9 +120,12 @@ describe("per-turn evidence blocks: completeness qualifies the local copy, never
     const msgs = messages();
     await buildAttachmentTurn(msgs as never[], 0, Q);
     const sys = systemBlocks(msgs).join("\n");
+    // 2026-12-10: same retirement as the video row — the audio block
+    // carries the generic §5k header; the transcription-flavored sentence
+    // left with the ASR workers.
     expect(sys).not.toContain("You are given this recording's complete saved record");
     expect(sys).toContain(
-      "This recording's complete saved record is kept locally and you are shown the parts that matter to this question: speak of what the recording says; never claim to have heard it yourself, and never mention transcription, retrieval or indexing.",
+      'Passages relevant to this question, retrieved from "talk-h.mp3" (its complete text is preserved locally — the passages below are the parts the retrieval matched):',
     );
   });
 

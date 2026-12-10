@@ -37,12 +37,7 @@ export interface TurnProgressSnapshot {
   chipLabel: string;
   steps: ProgressStep[];
   outputs: ProgressOutput[];
-  /**
-   * "capped" is a browser turn the server stopped at its round budget: the
-   * stream ended cleanly, but the model never got a final answer round, so
-   * claiming "Done"/100% would be false (2026-11-06 audit finding 3).
-   */
-  state: "running" | "complete" | "error" | "aborted" | "capped";
+  state: "running" | "complete" | "error" | "aborted";
   startedAt: number;
 }
 
@@ -83,62 +78,29 @@ const WEB_BAND: Record<string, { label: string; band: number }> = {
   "web:searching": { label: "Searching the web", band: 55 },
   "web:recovery": { label: "Searching more sources", band: 65 },
   "web:reading": { label: "Reading web sources", band: 80 },
-  // Login-wall report inside the reading band — informational; the
-  // in-app Browser panel (web:auth_required) is handled by useChat.
+  // Login-wall report inside the reading band — informational.
   "web:auth_required": { label: "Some sources need sign-in", band: 84 },
   "web:reranking": { label: "Ranking the evidence", band: 92 },
   "web:gap-search": { label: "Searching for missing details", band: 96 },
   "web:done": { label: "Web evidence ready", band: 100 },
 };
 
-/* Browser Use (Phase 3): bands for the model-driven browser tool loop.
- * The frames arrive with the Phase-10 Rust loop; the honest client-side
- * mapping is wired now so real frames land on real UI, not guesswork. */
-const BROWSER_BAND: Record<string, { label: string; band: number }> = {
-  "browser:preparing": { label: "Preparing the browser", band: 15 },
-  "browser:acting": { label: "Driving the browser for you", band: 45 },
-  "browser:handoff": { label: "Waiting for you in the browser", band: 80 },
-  "browser:done": { label: "Browser task finished", band: 100 },
-  // Finding 3: the server now says honestly HOW a browser turn ended. A turn
-  // that ran out of rounds or failed never reaches 100% — the band stops at
-  // 95, the same ceiling every unfinished step obeys.
-  "browser:capped": { label: "Browser task stopped early", band: 95 },
-  "browser:failed": { label: "Browser task failed", band: 95 },
-};
-
+// 2026-12-09: the artifact modes left with the render viewers — plain chat
+// is the only mode, so each map collapses to its one entry.
 const MODE_LABEL: Record<RendererMode, string> = {
-  excel: "Building your spreadsheet (XLSX)…",
-  docs: "Drafting your document (DOCX)…",
-  pdf: "Generating your PDF document…",
-  ppt: "Building your presentation (PPTX)…",
-  chart: "Composing the chart…",
-  html_render: "Rendering the HTML output…",
   standard_chat: "Writing the answer…",
 };
 
 const MODE_OUTPUT: Record<RendererMode, ProgressOutput | null> = {
-  excel: { label: "Spreadsheet", kind: "XLSX" },
-  docs: { label: "Document", kind: "DOCX" },
-  pdf: { label: "PDF Document", kind: "PDF" },
-  ppt: { label: "Presentation", kind: "PPTX" },
-  chart: { label: "Chart", kind: "Chart" },
-  html_render: { label: "HTML Page", kind: "HTML" },
   standard_chat: null,
 };
 
 /** Default expected output size when no token history exists yet (chars ≈ 4/token). */
 const MODE_DEFAULT_CHARS: Record<RendererMode, number> = {
-  excel: 4800,
-  docs: 6000,
-  pdf: 7200,
-  ppt: 8800,
-  chart: 1200,
-  html_render: 3600,
   standard_chat: 2400,
 };
 
 const WEBSEARCH_WEIGHT = 3;
-const BROWSER_WEIGHT = 3;
 const WRITING_WEIGHT = 3.5;
 const THINKING_WEIGHT = 1.5;
 
@@ -162,12 +124,6 @@ export class TurnProgressTracker {
   private webSkipped = false;
   private contentChars = 0;
   private state: TurnProgressSnapshot["state"] = "running";
-  /**
-   * A `browser:capped` frame was seen this turn: the browser loop hit its
-   * round budget without a final answer round (finding 3). The turn is NOT
-   * "complete" even when the stream itself closed cleanly.
-   */
-  private browserCapped = false;
   /**
    * Monotonic floor for the OVERALL percent. Per-step percents are already
    * monotonic, but discovering a new phase adds weight at a low band — the
@@ -205,7 +161,6 @@ export class TurnProgressTracker {
         break; // message metadata, handled by useChat — not a progress phase
       default:
         if (e.stage.startsWith("web:")) this.noteWeb(e);
-        else if (e.stage.startsWith("browser:")) this.noteBrowser(e);
     }
   }
 
@@ -239,18 +194,6 @@ export class TurnProgressTracker {
     }
     this.addStep("websearch", label, WEBSEARCH_WEIGHT, "active", percent);
     if (e.stage === "web:done") this.done("websearch");
-  }
-
-  private noteBrowser(e: StageEvent): void {
-    const band = BROWSER_BAND[e.stage];
-    if (!band) return; // unknown sub-stage: honest no-op, no invented label
-    this.done("routing");
-    if (e.stage === "browser:capped") this.browserCapped = true;
-    this.addStep("browser", band.label, BROWSER_WEIGHT, "active", band.band);
-    // Only a real completion closes the step. A capped or failed turn keeps
-    // it open so finish() freezes it at the last honest percent instead of
-    // snapping it to 100.
-    if (e.stage === "browser:done") this.done("browser");
   }
 
   /* ── client-measured signals ──────────────────────────────────────────── */
@@ -306,15 +249,12 @@ export class TurnProgressTracker {
   }
 
   finish(state: "complete" | "error" | "aborted"): void {
-    // Finding 3: a browser turn that ran out of rounds never honestly
-    // "completed" — the server said so with `browser:capped` — even though
-    // its stream closed cleanly, so the client would otherwise call it done.
-    this.state = state === "complete" && this.browserCapped ? "capped" : state;
+    this.state = state;
     const now = Date.now();
     for (const s of this.steps) {
       if (s.status === "active") {
-        // Only an actually-finished turn earns 100%; a stopped, capped or
-        // failed turn freezes at the honest last-measured percent.
+        // Only an actually-finished turn earns 100%; a stopped or failed
+        // turn freezes at the honest last-measured percent.
         s.percent = this.state === "complete"
           ? 100
           : Math.max(s.floor, Math.min(95, this.livePercent(s, now)));
@@ -357,9 +297,7 @@ export class TurnProgressTracker {
           ? "Done"
           : this.state === "aborted"
             ? "Stopped"
-            : this.state === "capped"
-              ? "Stopped early"
-              : "Failed";
+            : "Failed";
 
     return {
       overall,

@@ -16,7 +16,7 @@
  *          (scope = Rust-folded TaskScope JSON; currentDate = the
  *          session-zone date at Rust's turn instant, "YYYY-MM-DD" —
  *          ⇔ the TS chat route's ctx.currentDate law, brief §5;
- *          conversationId = the client's `browser_session` identity the
+ *          conversationId = the client's `conversation_id` identity the
  *          Rust handler captured before stripping — WS05 research-journal
  *          key. Identity only: it NEVER routes anything and is NEVER
  *          proof of a fetch; it selects which SERVER-OWNED journal to
@@ -113,7 +113,7 @@ export async function POST(req: NextRequest) {
         : undefined,
   };
 
-  // WS05: conversation identity from the Rust handler (the browser_session
+  // WS05: conversation identity from the Rust handler (the conversation_id
   // marker it captured before stripping). Selects the SERVER journal —
   // identity, never a routing switch, never proof of a fetch. Prior
   // evidence is read BEFORE the run so the journal seen here reflects

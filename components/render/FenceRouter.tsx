@@ -1,82 +1,25 @@
 "use client";
 /**
  * Fence routing — extracted from MarkdownRenderer.tsx so that file stays
- * under 300 lines.  Every heavy studio viewer is lazy-loaded with
- * `next/dynamic` (ssr: false) so Mermaid, D3, Three.js and their sibling
- * libraries are NEVER included in the initial page-load bundle.  Retired
- * fences — 3D/CAD (Ruke plan Phase 4, 2026-11-06) and anatomy
- * (2026-11-07, user directive) — route to a static read-only
- * compatibility card; the preserved source is shown, never executed.
+ * under 300 lines.  The 2026-12-09 cleanup removed every dedicated studio
+ * viewer (HTML/chart/mermaid/widget/PDF/Word/PowerPoint/Excel/Power BI/
+ * resume + retired 3D/CAD/anatomy): ALL fences, retired ones included,
+ * now route to the plain CodeBlock, which shows the escaped source with
+ * highlighting and copy — no preview iframe, no viewer bundle.
  */
 import { isValidElement, useContext, type ReactNode } from "react";
-import dynamic from "next/dynamic";
-import { fenceKind } from "../../lib/render/registry";
 import { looksLikeTree, looksLikeTreeStart } from "../../lib/render/treeParse";
 import { RenderContext } from "../MarkdownRenderer";
 import CodeBlock from "./CodeBlock";
-
-/* ── Light, always-available blocks ──────────────────────────────────── */
-import MermaidBlock from "./MermaidBlock";
-import ChartBlock from "./ChartBlock";
-import WidgetBlock from "./WidgetBlock";
 import TreeBlock from "./TreeBlock";
-import RetiredFenceBlock from "./RetiredFenceBlock";
-
-/* ── Document modality viewers — lazy-loaded on first fence mount ────── */
-const XlsxBlock = dynamic(
-  () => import("./XlsxBlock"),
-  { ssr: false, loading: () => <BlockSkeleton label="Spreadsheet" /> },
-);
-const DocxBlock = dynamic(
-  () => import("./DocxBlock"),
-  { ssr: false, loading: () => <BlockSkeleton label="Document" /> },
-);
-const PptxBlock = dynamic(
-  () => import("./PptxBlock"),
-  { ssr: false, loading: () => <BlockSkeleton label="Slides" /> },
-);
-const PowerBiBlock = dynamic(
-  () => import("./PowerBiBlock"),
-  { ssr: false, loading: () => <BlockSkeleton label="Dashboard" /> },
-);
-const ResumeBlock = dynamic(
-  () => import("./ResumeBlock"),
-  { ssr: false, loading: () => <BlockSkeleton label="Resume" /> },
-);
-const HtmlArtifactBlock = dynamic(
-  () => import("./HtmlArtifactBlock"),
-  { ssr: false, loading: () => <BlockSkeleton label="HTML artifact" /> },
-);
-
-/* ── Skeleton placeholder shown while a dynamic import resolves ───────── */
-function BlockSkeleton({ label }: { label: string }) {
-  return (
-    <div
-      className="w-full flex items-center gap-2 px-4 py-8 rounded-xl border border-white/[0.08] bg-white/[0.03]"
-      role="status"
-      aria-label={`Loading ${label} viewer`}
-    >
-      <span className="inline-block w-2 h-2 rounded-full bg-sky-400 animate-pulse" />
-      <span className="text-xs text-white/40">Loading {label}…</span>
-    </div>
-  );
-}
-
-/* ── Router ───────────────────────────────────────────────────────────── */
 
 /**
  * Reads the fence language from the child's className, flattens the text
- * content, and routes to the correct renderer.  Falls back to a plain
- * CodeBlock for unknown languages or interactive content that is not a
- * recognised studio kind.
+ * content, and renders it.  Box-drawing trees inside ```code keep their
+ * TreeBlock view; everything else is a plain code block.
  */
 export default function FenceRouter({ children }: { children?: ReactNode }) {
-  const {
-    streaming,
-    onSend,
-    allowInteractive,
-    decisionMode,
-  } = useContext(RenderContext);
+  const { streaming, allowInteractive } = useContext(RenderContext);
 
   // react-markdown renders the inner <code> through our own override, so
   // the child's type is that component — not the string "code".
@@ -86,41 +29,12 @@ export default function FenceRouter({ children }: { children?: ReactNode }) {
   const childProps = codeChild.props as { className?: string; children?: ReactNode };
   const language = extractLanguage(childProps.className);
   const source = flattenText(childProps.children).replace(/\n$/, "");
-  const kind = fenceKind(language);
-
-  const interactive = allowInteractive; // 2026-10-22: all valid studio fences mount regardless of mode
-
-  const treeOk = allowInteractive;
-
-  // --- Retired fences ----------------------------------------------------
-  // Older conversations keep their ```scene3d / ```asset3d / ```threejs /
-  // ```cad / ```anatomy fences, but the viewers are gone: render an honest
-  // read-only compatibility card over the preserved source.  The fence
-  // code is NEVER executed, in any mode.  3D/CAD retired 2026-11-06
-  // (Ruke plan Phase 4); anatomy retired 2026-11-07 (user directive —
-  // the route grew out of the same architecture-design feature).
-  if (kind === "scene3d" || kind === "asset3d" || kind === "threejs" || kind === "cad" || kind === "anatomy") {
-    return <RetiredFenceBlock kind={kind} source={source} />;
-  }
-
-  // --- Light, always-available blocks -----------------------------------
-  if (kind === "mermaid" && interactive) return <MermaidBlock source={source} streaming={streaming} onSend={onSend} />;
-  if (kind === "chart" && interactive)  return <ChartBlock source={source} streaming={streaming} onSend={onSend} />;
-  if (kind === "widget" && interactive)  return <WidgetBlock source={source} streaming={streaming} onSend={onSend} />;
-
-  // --- Document modality fences ------------------------------------------
-  if (kind === "html" && interactive)    return <HtmlArtifactBlock source={source} streaming={streaming} />;
-  if (kind === "resume" && interactive)  return <ResumeBlock source={source} streaming={streaming} />;
-  if (kind === "docx" && interactive)    return <DocxBlock source={source} streaming={streaming} />;
-  if (kind === "xlsx" && interactive)    return <XlsxBlock source={source} streaming={streaming} />;
-  if (kind === "pptx" && interactive)    return <PptxBlock source={source} streaming={streaming} />;
-  if (kind === "powerbi" && interactive) return <PowerBiBlock source={source} streaming={streaming} />;
 
   // --- Box-drawing trees -------------------------------------------------
   const treeSource = streaming
     ? looksLikeTree(source) || looksLikeTreeStart(source)
     : looksLikeTree(source);
-  if (kind === "code" && treeOk && treeSource) return <TreeBlock source={source} />;
+  if (allowInteractive && treeSource) return <TreeBlock source={source} />;
 
   return <CodeBlock code={source} lang={language} streaming={streaming} />;
 }

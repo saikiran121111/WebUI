@@ -156,7 +156,9 @@ fn decision_envelope_field_ledger_omission_and_null_rules() {
 
     // Full envelope: exact serialized key order == manifest ledger order
     // (snake_case casing, TS declaration order, confidence integral form).
-    let mut env = DecisionEnvelope::passthrough(RendererMode::Excel, "text");
+    // 2026-12-09: the artifact modes are gone, so the pinned passthrough mode
+    // is the one plain-chat mode.
+    let mut env = DecisionEnvelope::passthrough(RendererMode::StandardChat, "text");
     env.lfm_input = Some(Some("prompt".into()));
     env.lfm_raw = Some(Some("raw".into()));
     assert_eq!(
@@ -228,12 +230,11 @@ fn stage_event_citation_gate_field_ledgers() {
 
     let mut ev = StageEvent::new("web:auth_required");
     ev.detail = Some("d".into());
-    ev.mode = Some(RendererMode::Chart);
+    ev.mode = Some("standard_chat".into());
     ev.ms = Some(1);
     ev.done = Some(2);
     ev.total = Some(3);
     ev.coverage = Some(0.5);
-    ev.session = Some("conv-1".into());
     ev.url = Some("https://x.test".into());
     ev.domain = Some("x.test".into());
     let mut cites = CitationMap::new();
@@ -300,10 +301,8 @@ fn stage_event_citation_gate_field_ledgers() {
     ev.surface_id = Some("rich:x".into());
     ev.surface_kind = Some("generic".into());
     ev.surface_revision = Some(1);
-    // Task-scope audit #10: `browser:working_tab` carriers. Optional
-    // fields must be populated to join the key-ORDER comparison.
-    ev.turn = Some("turn-1".into());
-    ev.tab_id = Some("tab-9".into());
+    // 2026-12-09: the `browser:*` carriers (session/turn/tab_id) retired
+    // with the Browser Panel — the TS ledger no longer names them.
     // Streaming reliability law (2026-11-12): `web:activity` /
     // `web:content_revise` carriers. Flat primitives — no nested ledger.
     ev.activity = Some("search".into());
@@ -457,8 +456,6 @@ fn settings_shape_field_ledger() {
             auto: 1,
             tokens: 96_000,
         }),
-        speech_model: Some("nvidia/parakeet-tdt-0.6b-v3".into()),
-        ocr_engine: Some("tesseract".into()),
     };
     assert_eq!(top_level_keys(&serde_json::to_string(&s).unwrap()), all);
     for f in fields.as_array().unwrap() {

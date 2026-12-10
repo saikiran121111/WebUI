@@ -11,9 +11,6 @@ import { beginUserTurn, endUserTurn } from "../../../lib/server/inference-busy";
 import { buildDecisionSkillBlock } from "../../../lib/decision/skill-loader";
 import { foldTaskScope, type TaskScope } from "../../../lib/decision/task-scope";
 import { buildAttachmentTurn, stripAttachmentRefs } from "../../../lib/server/attachindex/turn";
-import { makeRegionReader } from "../../../lib/server/attachindex/reread";
-import { makeFreshAsrReader } from "../../../lib/server/attachindex/audio-reread";
-import { makeFrameSeeker } from "../../../lib/server/attachindex/frame-seek";
 import { buildClockContext, sessionDateString } from "../../../lib/chat/clock-context";
 import { RESPONSE_POLICY } from "../../../lib/chat/response-policy";
 import {
@@ -470,7 +467,7 @@ async function runTurnPipeline(
      *  body in POST, already deleted there so it never reaches upstream). */
     turnTimezone?: string;
     /** WS05 (audit 2026-11-05, item 5): conversation identity captured in
-     *  POST from `browser_session` BEFORE it is deleted (same law as
+     *  POST from `conversation_id` BEFORE it is deleted (same law as
      *  turnTimezone — consumed, never upstream). Selects the SERVER-OWNED
      *  research journal: completed research turns are journaled under it,
      *  and relevant prior evidence is rehydrated from the journal ONLY.
@@ -520,17 +517,6 @@ async function runTurnPipeline(
       signal,
       opts.model,
       opts.conversationId,
-      // F152: an explicit "look closer at <figure>" re-inspects ONLY that
-      // region and answers this same turn (attachindex/reread.ts).
-      makeRegionReader({ signal }),
-      // F153 item 3: a time-range question on audio the transcript never
-      // covered gets a bounded fresh decode of the original, durably
-      // (attachindex/audio-reread.ts).
-      makeFreshAsrReader({ signal }),
-      // F153 item 4: a time-range question on video whose saved keyframes do
-      // not reach the asked instant decodes that frame of the ORIGINAL on
-      // demand — pixels to this turn, durably (attachindex/frame-seek.ts).
-      makeFrameSeeker({ signal }),
     );
     if (injected) log.info({ blocks: injected }, "attachment evidence injected (this turn only)");
     if (hasAttachmentRefs) {
@@ -626,22 +612,19 @@ export async function POST(req: NextRequest) {
   // prompt. The compaction system prompt IS the whole contract; the history
   // must reach the model untouched. (No progress frames either: the
   // compaction client parses content deltas only.)
-  // Browser Use (Phase 10 + user rescope 2026-11-07): the RUST route runs
-  // the browser tool loop ONLY when task_scope::browser_activates agrees —
-  // an Operate scope AND (`browser_armed` at send time ∨ the turn's own
-  // words naming the harness browser). The TS path has no browser engine,
-  // but BOTH keys must still never reach upstream (stripped below).
-  // WS05 (audit item 5): the id is captured HERE (before the delete, same
-  // law as `timezone` below) and handed to the turn pipeline as the
-  // SERVER research-journal key — identity only, never routing.
+  // 2026-12-09: `conversation_id` replaces `browser_session` as the
+  // neutral conversation identity. WS05 (audit item 5): the id is
+  // captured HERE (before the delete, same law as `timezone` below) and
+  // handed to the turn pipeline as the SERVER research-journal key —
+  // identity only, never routing. The key is consumed here and never
+  // reaches the upstream.
   const conversationId =
-    typeof payload?.browser_session === "string" && payload.browser_session.trim()
-      ? payload.browser_session.slice(0, 200)
+    typeof payload?.conversation_id === "string" && payload.conversation_id.trim()
+      ? payload.conversation_id.slice(0, 200)
       : undefined;
-  if (payload) delete payload.browser_session;
-  if (payload) delete payload.browser_armed;
+  if (payload) delete payload.conversation_id;
   // P1: the client's IANA timezone feeds the <runtime_clock> block and, like
-  // browser_session, is consumed here — it must never reach the upstream.
+  // conversation_id, is consumed here — it must never reach the upstream.
   if (typeof payload?.timezone === "string") turnTimezone = payload.timezone;
   if (payload) delete payload.timezone;
 

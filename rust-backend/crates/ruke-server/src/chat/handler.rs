@@ -84,40 +84,27 @@ async fn chat_inner(state: AppState, turn: &TurnContext, req: Request) -> Respon
         .ok()
         .filter(|v| !v.is_null());
 
-    // (2b) Browser Use transport markers (task-scope audit brief #2 +
-    // user rescope 2026-11-07): the client sets `browser_session` to the
-    // conversation id on EVERY chat send — presence alone NEVER routes
-    // anything (it is identity, not a switch). `browser_armed` is the
-    // Browser-Panel-open signal — true ONLY while the panel is open, and
-    // opening it through the TopBar toggle IS the human's explicit
-    // "open browser" action. On the progress path the browser tool loop
-    // runs only when `task_scope::browser_activates` agrees (OPERATE
-    // fold ∧ (armed ∨ the turn's words naming the harness browser) —
-    // decided in pipeline::pump_progress against the same single fold
-    // the gate ctx uses). BOTH keys are stripped from the payload before
-    // anything leaves (compaction included). Compaction never carries
-    // either (the TS client only sets them on chat sends, and the strip
-    // below runs before the passthrough either way).
-    let browser_session = payload
+    // (2b) Conversation identity (WS05 law, 2026-12-09): `conversation_id`
+    // replaces `browser_session` — the client sets it to the conversation
+    // id on EVERY chat send; presence alone NEVER routes anything (it is
+    // identity, not a switch). ⇔ route.ts: a non-blank string is captured
+    // from the POST BEFORE `delete`, sliced to 200 chars, and stripped
+    // before anything leaves (compaction included). The interactive
+    // browser left with the panel, so `browser_armed` is gone too.
+    let conversation_id = payload
         .as_ref()
-        .and_then(|p| p.get("browser_session"))
+        .and_then(|p| p.get("conversation_id"))
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let browser_armed = payload
-        .as_ref()
-        .and_then(|p| p.get("browser_armed"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| ruke_skills::jsstr::js_slice_head(s, 200));
     if let Some(p) = payload.as_mut() {
-        attach::remove_key(p, "browser_session");
-        attach::remove_key(p, "browser_armed");
+        attach::remove_key(p, "conversation_id");
     }
 
     // (2c) P1 clock grounding ⇔ route.ts POST `turnTimezone`: the client's
     // IANA zone is captured here and STRIPPED before anything else runs
     // (the compaction passthrough below must never see it, same law as
-    // `browser_session` — the clock block is injected only by the pipeline).
+    // `conversation_id` — the clock block is injected only by the pipeline).
     let turn_timezone = payload
         .as_ref()
         .and_then(|p| p.get("timezone"))
@@ -137,7 +124,7 @@ async fn chat_inner(state: AppState, turn: &TurnContext, req: Request) -> Respon
         .unwrap_or("default")
         .to_string();
     let mut used_skill: Option<String> = None;
-    let mut decision_mode: RendererMode = RendererMode::StandardChat;
+    let mut decision_mode: String = RendererMode::StandardChat.as_str().to_string();
     // The web gate's outputs, fed to the legacy tail's header pair
     // (Rule 2.3). Stays default (None/None) on every path except the
     // legacy decision fall-through where the pipeline actually ran the gate.
@@ -189,20 +176,26 @@ async fn chat_inner(state: AppState, turn: &TurnContext, req: Request) -> Respon
                 last_user_index(messages).map(|idx| {
                     let full_text = attach::first_text_part(messages[idx].get("content"));
                     // Pinned mode (client repair-passthrough) — read BEFORE
-                    // the delete.
-                    let pinned = p
-                        .get("decision_mode")
-                        .and_then(Value::as_str)
-                        .and_then(RendererMode::parse);
+                    // the delete. The RAW string is the header/frame label
+                    // (TS keeps the pinned literal); the enum is only for
+                    // the envelope.
+                    let pinned_raw = p.get("decision_mode").and_then(Value::as_str);
+                    let pinned = pinned_raw.and_then(RendererMode::parse);
                     // Pre-mutation snapshot for the Part-5 retrieval
                     // frames: `hasAttachmentRef` rides the LAST USER
                     // TURN's parts, evaluated before the pipeline
                     // injects anything (route.ts:644 / :758).
                     let has_refs = attach::turn_has_attachment_ref(messages[idx].get("content"));
-                    (idx, full_text, pinned, has_refs)
+                    (
+                        idx,
+                        full_text,
+                        pinned,
+                        pinned_raw.map(str::to_string),
+                        has_refs,
+                    )
                 })
             };
-            if let Some((idx, full_text, pinned, has_refs)) = gate {
+            if let Some((idx, full_text, pinned, pinned_raw, has_refs)) = gate {
                 // `delete payload.decision_mode` runs UNCONDITIONALLY
                 // inside this gate, on both paths (fixture 06a proves the
                 // forwarded upstream body has the key gone on legacy too).
@@ -225,7 +218,10 @@ async fn chat_inner(state: AppState, turn: &TurnContext, req: Request) -> Respon
                     ),
                 };
                 let decision_ms = decision_started.elapsed().as_millis() as u64;
-                decision_mode = env.active_mode;
+                // 2026-12-09: the artifact modes left, so the enum collapses
+                // to standard_chat — the repair-passthrough header/frame
+                // label stays the RAW pinned string (⇔ TS env.active_mode).
+                decision_mode = pinned_raw.unwrap_or_else(|| env.active_mode.as_str().to_string());
 
                 // env.stripped_prompt is always the verbatim message (the
                 // in-process router never rewrites); the user turn stays
@@ -252,6 +248,7 @@ async fn chat_inner(state: AppState, turn: &TurnContext, req: Request) -> Respon
                         state.clone(),
                         payload_owned,
                         env,
+                        decision_mode.clone(),
                         decision_ms,
                         used_skill.clone(),
                         model.clone(),
@@ -264,12 +261,10 @@ async fn chat_inner(state: AppState, turn: &TurnContext, req: Request) -> Respon
                         history,
                         span.clone(),
                         token.clone(),
-                        // Browser tool loop key: (conversation, this
-                        // turn, armed) — the identity the panel RPC's
-                        // turn bookkeeping uses plus the human's
-                        // Browser-Panel-open arming signal (rescope
-                        // 2026-11-07).
-                        browser_session.map(|s| (s, turn.turn_id.to_string(), browser_armed)),
+                        // Conversation identity for the F07 shown ledger +
+                        // the search journal (2026-12-09: the browser tool
+                        // loop left, so this is the plain id).
+                        conversation_id.clone(),
                         turn_timezone.clone(),
                         ProgressChannel::new(tx),
                     ));
@@ -306,12 +301,10 @@ async fn chat_inner(state: AppState, turn: &TurnContext, req: Request) -> Respon
                     None,
                     &model,
                     turn_timezone.as_deref(),
-                    // The legacy path has no progress channel and never
-                    // runs the browser tool loop, so it carries NO
-                    // browser marker at all — it must never skip the
-                    // research gate (the routing law can only run the
-                    // loop on the progress path; brief #2/#3 + rescope).
-                    None,
+                    // Conversation identity: the legacy path forwards the
+                    // captured id for the F07 shown ledger (the journal
+                    // only rides the progress path).
+                    conversation_id.as_deref(),
                     &span,
                 )
                 .await;

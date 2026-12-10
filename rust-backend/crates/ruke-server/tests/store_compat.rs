@@ -5,8 +5,9 @@
 //! `__tests__/rust-golden/store-fixture.test.ts`) and are copied into a
 //! temp ROOT **untouched** — Rust never reconstructs or edits them. The
 //! retrieval oracle is the TS-recorded replay fixtures 01–05: Rust's
-//! injected `<knowledge_index>` block (and keyframe data-url) is compared
-//! BYTE-EXACT against the system/user content TypeScript forwarded upstream.
+//! injected `<knowledge_index>` block is compared BYTE-EXACT against the
+//! system content TypeScript forwarded upstream (2026-12-09: the keyframe
+//! data-url carriers retired with video frame extraction).
 //!
 //! The embedding seam is `FixedEmbedder(QUERY_VEC)` — the same fixed pseudo
 //! vector the TS harness mocks (`embedOne -> [1,0,0.05]`).
@@ -59,19 +60,6 @@ fn ts_block(fx: &Value) -> String {
         .to_string()
 }
 
-fn ts_image_url(fx: &Value) -> String {
-    for m in ts_payload(fx)["messages"].as_array().unwrap() {
-        if let Some(parts) = m.get("content").and_then(Value::as_array) {
-            for p in parts {
-                if p["type"].as_str() == Some("image_url") {
-                    return p["image_url"]["url"].as_str().unwrap().to_string();
-                }
-            }
-        }
-    }
-    panic!("fixture has no image_url part");
-}
-
 /// The request payload's messages (fresh per call).
 fn rust_messages(fx: &Value) -> Vec<Value> {
     let req: Value = serde_json::from_str(fx["request"]["rawBody"].as_str().unwrap()).unwrap();
@@ -121,12 +109,15 @@ async fn rust_turn(fx: &Value, user_idx: usize, root: &std::path::Path) -> (Vec<
         // The TS golden calls buildAttachmentTurn with NO conversationId, so
         // both sides use the bare attachment key and parity holds.
         None,
-        None, // F152: no reread transport wired — goldens stay byte-identical
-        None, // F153: no fresh-audio seam wired — goldens stay byte-identical
-        None, // F153 item 4: no visual-seam wired — goldens stay byte-identical
     )
     .await
     .expect("retrieval must never fail here");
+    // The TS oracle's forwarded body has the refs stripped by the route's
+    // common tail (route.ts `stripAttachmentRefs`); the raw request turn
+    // still carries them here, so mirror the same shared strip before the
+    // byte-compare — 2026-12-09, when the keyframe image parts retired the
+    // user turn is the single plain text part on both engines.
+    ruke_server::chat::attach::strip_attachment_refs(&mut messages);
     (messages, n)
 }
 
@@ -248,18 +239,17 @@ async fn fixture_04_video_time_range_block_matches_ts() {
         ts_block(&fx),
         "time_range header + video rules must match"
     );
-    // F08 (2026-11-15): the block splices BEFORE the user turn and the loaded
-    // keyframe rides the END of that user turn — no silent drop.
+    // F08 (2026-11-15): the block splices BEFORE the user turn.
+    // 2026-12-09: video frame extraction retired — the user turn stays the
+    // plain text part (zero keyframe image_url parts on both engines).
     assert_eq!(messages[0]["role"], "system");
     let user_parts = messages[1]["content"].as_array().unwrap();
-    assert!(
-        user_parts.iter().any(|p| p["type"] == "image_url"),
-        "keyframe must LAND on the user turn"
-    );
+    assert_eq!(user_parts.len(), 1, "plain text part only");
+    assert_eq!(user_parts[0]["type"], "text");
 }
 
 #[tokio::test]
-async fn fixture_05_shift_correct_path_lands_block_and_keyframe() {
+async fn fixture_05_shift_correct_path_lands_block() {
     let tmp = seeded_root(&["att_golden1d"]);
     let fx = fixture("05-video-frames-with-skill-shift.json");
     // Raw fixture 05 has NO skill block; pass the turn's real index (0) to
@@ -272,19 +262,10 @@ async fn fixture_05_shift_correct_path_lands_block_and_keyframe() {
         "block BEFORE the user turn when the index is valid"
     );
     assert_eq!(rust_block(&messages), ts_block(&fx));
+    // 2026-12-09: the "Moments from the attached video" + keyframe data-url
+    // carriers retired with frame extraction — the shift path lands the
+    // block and a plain user text part on both engines.
     let user_parts = messages[1]["content"].as_array().unwrap();
-    assert!(user_parts.iter().any(|p| p["type"] == "text"
-        && p["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("Moments from the attached video")));
-    let img = user_parts
-        .iter()
-        .find(|p| p["type"] == "image_url")
-        .expect("keyframe must land");
-    assert_eq!(
-        img["image_url"]["url"].as_str().unwrap(),
-        ts_image_url(&fx),
-        "frame bytes -> data-url must match TS byte-for-byte"
-    );
+    assert_eq!(user_parts.len(), 1, "plain text part only");
+    assert_eq!(user_parts[0]["type"], "text");
 }

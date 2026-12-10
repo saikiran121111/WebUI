@@ -1,7 +1,7 @@
 {
   "_meta": {
     "scenario": "DecisionEnvelope field-by-field comparison classes",
-    "semantics": "Ledger of every envelope field with its comparison class. The §4a confidence rendering (0.8/0.5 floats; integral 1 only for the repair-passthrough envelope) and the omitted-vs-null lfm_input/lfm_raw fields are the known serializer traps, resolved in ruke-contracts::serialize_confidence (fixture re-recorded 2026-11-13: the pre-§4a note pinned confidence 1 for EVERY decision envelope, which §4a reclassifies as false certainty).",
+    "semantics": "Ledger of every envelope field with its comparison class. 2026-12-09: with the §4a artifact modes gone every in-process envelope carries the integral 1 (rendered as `1`), and the omitted-vs-null lfm_input/lfm_raw fields remain the known serializer traps, resolved in ruke-contracts::serialize_confidence (re-recorded with the cleanup; the corpus is the contract).",
     "comparison": "semantic",
     "harness": "__tests__/rust-golden/decision-serialization.test.ts",
     "env": {
@@ -35,12 +35,12 @@
     {
       "path": "confidence",
       "comparison": "byte-exact",
-      "note": "§4a honest outcomes: 0.8 renders \"0.8\" and 0.5 renders \"0.5\" (JS shortest-roundtrip floats; serde_json emits identical bytes for these). The integral repair-passthrough 1 renders as integer \"1\" — a bare serde_json f64 prints \"1.0\", so ruke-contracts keeps the integer branch. Do NOT normalize the TS side."
+      "note": "2026-12-09: with the §4a artifact modes gone the in-process envelope carries the integral 1, which renders as integer \"1\" — a bare serde_json f64 prints \"1.0\", so ruke-contracts keeps the integer branch. Do NOT normalize the TS side."
     },
     {
       "path": "decided_by",
       "comparison": "byte-exact",
-      "note": "F02 honest vocabulary: \"in-process-deliverable-none\" (no deliverable requested - a miss never claims a match) | \"in-process-deliverable-match\" (exactly one) | \"in-process-deliverable-multiple\" (two+ requested deliverables; the retired -ambiguous label conflated them with uncertainty and silently lost one output) | \"in-process-fallback\" (internal-only) | (chat-internal-only: \"repair-passthrough\")"
+      "note": "2026-12-09 vocabulary: \"in-process-standard\" (every public route turn) | \"in-process-fallback\" (internal-only) | \"repair-passthrough\" (chat-internal-only)"
     },
     {
       "path": "stripped_prompt",
@@ -50,27 +50,27 @@
     {
       "path": "skill_to_load",
       "comparison": "byte-exact",
-      "note": "core skill name (MODE_SKILL) or null; null MUST serialize as JSON null (present), not omitted"
+      "note": "2026-12-09: the core tier is retired — always null; null MUST serialize as JSON null (present), not omitted"
     },
     {
       "path": "allowed_code_fence",
       "comparison": "byte-exact",
-      "note": "string or null; null MUST serialize as JSON null (present), not omitted"
+      "note": "2026-12-09: no mode names a fence — always null; null MUST serialize as JSON null (present), not omitted"
     },
     {
       "path": "disable_validators",
       "comparison": "byte-exact",
-      "note": "string array; ORDER significant (RENDERER_MODES order minus the active mode)"
+      "note": "string array; ORDER significant (RENDERER_MODES order minus the active mode = [] with one mode; the raw-pinned passthrough 'excel' disables ['standard_chat'])"
     },
     {
       "path": "enable_validator",
       "comparison": "byte-exact",
-      "note": "ALWAYS the active mode id (observed for excel AND standard_chat)"
+      "note": "ALWAYS the active mode id (observed for standard_chat)"
     },
     {
       "path": "task_constraints",
       "comparison": "byte-exact",
-      "note": "F02: 'deliverable-request=<mode>' entries in first-appearance order; [] when nothing was requested. Provenance is the in-process scan, and the injection layer arms every recorded deliverable contract instead of inventing a single winner."
+      "note": "2026-12-09: the F02 deliverable scan left with the artifact modes — always []"
     },
     {
       "path": "extracted_entities",

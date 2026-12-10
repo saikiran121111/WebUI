@@ -1,6 +1,5 @@
 "use client";
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
-import dynamic from "next/dynamic";
 import { motion, AnimatePresence } from "framer-motion";
 import { ArrowDown, AlertCircle, RefreshCw } from "lucide-react";
 import ChatMessage from "../components/ChatMessage";
@@ -18,23 +17,16 @@ import RecentsModal from "../components/ui/RecentsModal";
 import CompactDividerBadge from "../components/ui/CompactDividerBadge";
 import "../styles/home.css";
 
-// Browser Panel (Browser Use, Phase 3): lazy chunk, client-only — the
-// panel decides its own visibility from lib/browser-client/browserStore,
-// so the page mount is unconditional and cheap. Never in the initial
-// bundle (CLAUDE.md §5.1).
-const BrowserPanel = dynamic(() => import("../components/browser/BrowserPanel"), { ssr: false });
 import type { Attachment, Conversation, ConversationMeta, EffortLevel } from "../lib/types";
 import { useChat } from "../hooks/useChat";
 import { createNavOwner } from "../lib/chat/navOwner";
 import { showRetryBanner } from "../lib/chat/errorSurface";
 import { useTokenMeter } from "../hooks/useTokenMeter";
 import { listConversations, getConversation, saveConversation, deleteConversation as deleteConv, requestTitleGeneration } from "../lib/persistence";
-import { buildDemoConversation } from "../lib/render/demoShowcase";
 import {
   initialFollowState, reduceFollow, shouldPin, pinTarget, anchorTarget, PIN_TOLERANCE_PX,
   type FollowAction, type FollowState, type ScrollerGeometry,
 } from "../lib/ui/scrollFollow";
-import { getBrowserState } from "../lib/browser-client/browserStore";
 
 function uid(prefix = ""): string {
   return prefix + Math.random().toString(36).slice(2, 11) + Date.now().toString(36);
@@ -43,7 +35,7 @@ function uid(prefix = ""): string {
 export default function HomePage() {
   const [conversations, setConversations] = useState<ConversationMeta[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
-  // Read at send time by the browser-session getter below (never re-renders).
+  // Read at send time by the conversation-id getter below (never re-renders).
   const activeIdRef = useRef<string | null>(null);
   activeIdRef.current = activeId;
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -64,28 +56,18 @@ export default function HomePage() {
     compact, compactState, activeTokenCount,
   } = useChat({
     model: process.env.NEXT_PUBLIC_MODEL_ID ?? "",
-    // Browser Use routing law (brief #2 + user rescope 2026-11-07):
-    // `browser_session` tags EVERY chat send with the conversation
-    // identity; `browser_armed` is true ONLY while the Browser Panel is
-    // OPEN at send time — opening it through the TopBar toggle IS the
-    // human's explicit "open browser" action. The server combines both
-    // with the turn's own words via task_scope::browser_activates
-    // (OPERATE fold ∧ (armed ∨ the words naming the harness browser));
-    // when the engine runs, the panel AUTO-OPENS on the first
-    // `browser:preparing` frame (browserStore law). Plain web search
-    // NEVER opens it. Read non-reactively (activeIdRef) — panel state
-    // must never re-render the chat tree.
-    // Research-journal + browser-session identity: a fresh conversation
-    // MUST own a real id BEFORE its first POST. The old `?? "default"`
-    // fallback keyed the first turn of every chat ever to one shared
-    // journal (default.research.json), so the WS05 journal rehydration
-    // injected OTHER chats' research into unrelated first turns and the
-    // model replayed their queries (P7 search-gate contamination,
-    // 2026-11-07). Claim a real uid on first send; the render-time sync
-    // at `activeIdRef.current = activeId` and the persist effect (which
-    // sees this state by the time the stream settles) then keep the
-    // conversation document, journal, and panel under the same id.
-    getBrowserSession: () => {
+    // Research-journal + attachment identity (2026-12-09): a fresh
+    // conversation MUST own a real id BEFORE its first POST. The old
+    // `?? "default"` fallback keyed the first turn of every chat ever to
+    // one shared journal (default.research.json), so the WS05 journal
+    // rehydration injected OTHER chats' research into unrelated first
+    // turns and the model replayed their queries (P7 search-gate
+    // contamination, 2026-11-07). Claim a real uid on first send; the
+    // render-time sync at `activeIdRef.current = activeId` and the
+    // persist effect (which sees this state by the time the stream
+    // settles) then keep the conversation document and journal under
+    // the same id. Read non-reactively — never re-renders the chat tree.
+    getConversationId: () => {
       if (!activeIdRef.current) {
         const id = uid("c_");
         activeIdRef.current = id;
@@ -93,11 +75,6 @@ export default function HomePage() {
       }
       return activeIdRef.current;
     },
-    // Armed = the Browser Panel is OPEN at send time (user rescope
-    // 2026-11-07). The in-memory store is the source of truth; reading it
-    // here (not a hook value) keeps the chat tree non-reactive to panel
-    // state.
-    getBrowserArmed: () => getBrowserState().open,
   });
 
   // Live "Speed: … tk/s · Context: …/…" meter for the composer footer.
@@ -273,28 +250,15 @@ export default function HomePage() {
       c.removeEventListener("touchend", onTouchEnd);
     };
   }, [dispatchFollow]);
-  // Demo showcase: `?demo=ui` on load or the `/demo-ui` command injects a
-  // deterministic interactive sample via load() — no model server needed.
-  // (A `?demo=anatomy` / `/demo-anatomy` trigger existed until the anatomy
-  // mode retired on 2026-11-07 by user directive.)
-  const loadDemo = useCallback(() => {
-    load(buildDemoConversation());
-    followNow();
-  }, [load, followNow]);
-  useEffect(() => {
-    const demo = new URLSearchParams(window.location.search).get("demo");
-    if (demo === "ui") loadDemo();
-  }, [loadDemo]);
   const runSend = useCallback((text: string, attachments: Attachment[] = []): Promise<boolean> => {
     // The boolean is ACCEPTANCE (F153): ChatInput clears the draft and tray
     // only when the send owner started the turn.
-    if (text.trim() === "/demo-ui") { loadDemo(); return Promise.resolve(true); }
     // F19: a NEW turn starts following, synchronously, before the first delta
     // arrives - an unpin the reader made while reading older messages must not
     // suppress the view of the answer they just asked for.
     followNow();
     return send(text, { attachments });
-  }, [send, loadDemo, followNow]);
+  }, [send, followNow]);
 
 
   // Ids deleted this session — a stale in-flight list refresh must never
@@ -625,7 +589,6 @@ export default function HomePage() {
         onExpandSidebar={() => resize.setCollapsed(false)}
         settings={<SettingsMenu onCompactNow={runCompact} />}
         progress={<ProgressChip progress={turnProgress} onDismiss={dismissProgress} />}
-        browserConversation={activeId ?? "default"}
       />
 
       {/* min-h-0 lets the scroller shrink inside the column flex — without it
@@ -797,7 +760,6 @@ export default function HomePage() {
           onBulkMoveGroup={handleBulkMoveGroup}
         />
       )}
-      <BrowserPanel sessionId={activeId ?? "default"} />
     </div>
   );
 }

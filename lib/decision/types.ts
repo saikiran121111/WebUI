@@ -1,46 +1,34 @@
 /**
  * Decision Engine contract — the exact DecisionEnvelope shape shared with
- * .decision-engine/worker/schemas.py. Every routing/mode decision BEFORE the
- * main LLM flows through this envelope; frontend renderers and validators
- * gate exclusively on active_mode.
+ * ruke-contracts/src/decision.rs. Every routing/mode decision BEFORE the
+ * main LLM flows through this envelope; the chat path and the decision log
+ * read it, and the 2026-12-09 cleanup collapsed it to the one plain-chat
+ * mode (no artifact renderers, no validators to enable or disable).
  */
 
-// 3d_asset / cad_blueprint were retired 2026-11-06 (Ruke plan Phase 4):
-// saved conversations with ```scene3d/```asset3d/```threejs/```cad fences
-// render a read-only compatibility card, never live 3D/CAD viewers.
-// anatomy was retired 2026-11-07 by user directive (it grew out of the same
-// architecture-design feature); saved conversations with ```anatomy fences
-// now render the same compatibility card.
-export const RENDERER_MODES = [
-  "excel", "docs", "pdf", "ppt",
-  "chart", "html_render", "standard_chat",
-] as const;
+/** The single chat mode. Legacy names are normalized at the READ boundary. */
+export const RENDERER_MODES = ["standard_chat"] as const;
 
 export type RendererMode = (typeof RENDERER_MODES)[number];
 
+/**
+ * Read-boundary normalization: conversations saved before 2026-12-09 carry
+ * `decisionMode: "excel" | "docs" | "pdf" | "ppt" | "chart" | "html_render"`;
+ * every legacy value reads as standard_chat so old messages keep parsing.
+ */
+const LEGACY_MODES = new Set(["excel", "docs", "pdf", "ppt", "chart", "html_render", "standard_chat"]);
+
 export function isRendererMode(value: unknown): value is RendererMode {
-  return RENDERER_MODES.includes(value as RendererMode);
+  return typeof value === "string" && LEGACY_MODES.has(value.toLowerCase());
 }
 
-/** mode -> single core skill in ./.cskills/ (or null). Mirrors schemas.py MODE_MAP. */
+/** mode -> single core skill (null: the .cskills tier is gone). */
 export const MODE_SKILL: Record<RendererMode, string | null> = {
-  excel: "xlsx",
-  docs: "docx",
-  pdf: "pdf",
-  ppt: "pptx",
-  chart: null,
-  html_render: "html-viewer",
   standard_chat: null,
 };
 
-/** mode -> the ONE code fence its renderer accepts (or null = no fence). */
+/** mode -> the ONE code fence its renderer accepts (null = no fence). */
 export const MODE_FENCE: Record<RendererMode, string | null> = {
-  excel: "xlsx",
-  docs: "docx",
-  pdf: "html",
-  ppt: "pptx",
-  chart: "chart",
-  html_render: "html",
   standard_chat: null,
 };
 

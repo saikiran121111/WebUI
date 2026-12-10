@@ -171,59 +171,47 @@ describe("golden: skills (two-tier)", () => {
       semantics:
         "Slash regex MATCHES but the scenario/skill does not exist -> applySlashSkillRouting returns " +
         "null: NO prefix strip (user text keeps '/nosuchskill '), NO slash-skill injection, NO " +
-        "X-Used-Skill header. Since D-070 (2026-11-20) a 'skill' stage frame and a decision_skill " +
-        "anchor ride EVERY turn (the catalogue block, UNNAMED — it names no skill and proves nothing " +
-        "about slash routing). The literal text flows to the normal decision branch.",
+        "X-Used-Skill header. 2026-12-09: the core-tier catalogue block is retired, so NO 'skill' " +
+        "stage frame and NO anchors ride this turn. The literal text flows to the plain decision " +
+        "branch (standard_chat).",
       comparison: "structural",
       rawBody: JSON.stringify({ messages: [{ role: "user", content: "/nosuchskill hello world" }] }),
     });
     expect(run.headers["x-used-skill"]).toBeUndefined();
-    // D-070: the nameless skill frame + the catalogue anchor ride every turn;
-    // no SLASH skill is named anywhere on this path.
-    expect(stageNames(logical.frames)).toEqual(["decision_done", "skill"]);
+    // 2026-12-09: the catalogue block is gone — no skill frame, no anchors.
+    expect(stageNames(logical.frames)).toEqual(["decision_done"]);
     const userMsg = (upstreamCalls[0].bodyJson as { messages: { role: string; content: unknown }[] }).messages
       .filter((m) => m.role === "user").pop();
     expect(userMsg!.content).toBe("/nosuchskill hello world");
-    // D-070: the ONE anchor is the catalogue block — no slash skill was injected.
-    expect(upstreamCalls[0].anchors.length).toBe(1);
-    expect(upstreamCalls[0].anchors[0].kind).toBe("decision_skill");
-    expect(upstreamCalls[0].anchors[0].name).toBe("standard_chat");
+    expect(upstreamCalls[0].anchors.length).toBe(0);
   });
 
   it("04 core-tier skill via decision routing", async () => {
     const { run, logical, upstreamCalls } = await runAndRecord({
       rel: "skills/04-core-skill-decision.json",
-      scenario: "core-tier (.cskills) skill activated by in-process decision (excel intent)",
+      scenario: "plain 'spreadsheet' turn after the core tier retired (no skill loads)",
       semantics:
-        "The word 'spreadsheet' matches INTENT_MATCHERS.excel -> active_mode excel, core skill xlsx is " +
-        "loaded through the Hybrid Decision Engine skill-loader: a <decision_skill mode=\"excel\" " +
-        "decided_by=\"in-process-deliverable-match\"> block wrapping <core_skill name=\"xlsx\"> (bundle, " +
-        "frontmatter stripped, executable sections stripped, capped) + the MODE_CONTRACT text. " +
-        "STRICT INVISIBILITY: NO X-Used-Skill header, skill stage frame has NO detail (core tier never " +
-        "names itself to the client).",
+        "2026-12-09: the .cskills core tier and the excel intent are retired — 'spreadsheet' routes " +
+        "standard_chat, NO skill block is injected, and the forwarded system content is the plain " +
+        "policy/clock sequence. STRICT INVISIBILITY is unchanged: NO X-Used-Skill header and NO " +
+        "skill stage frame on this path.",
       comparison: "structural",
       rawBody: JSON.stringify({ messages: [{ role: "user", content: "build me a spreadsheet with the quarterly sales" }] }),
     });
-    expect(run.headers["x-decision-mode"]).toBe("excel");
+    expect(run.headers["x-decision-mode"]).toBe("standard_chat");
     expect(run.headers["x-used-skill"]).toBeUndefined();
-    const skillFrame = stageFrame(logical.frames, "skill");
-    expect(skillFrame).toBeTruthy();
-    expect((skillFrame!.obj as { detail?: string }).detail).toBeUndefined();
-    const anchors = upstreamCalls[0].anchors;
-    expect(anchors.length).toBe(1);
-    expect(anchors[0].kind).toBe("decision_skill");
-    expect(anchors[0].name).toBe("excel");
-    expect(anchors[0].sources.some((s) => s.path === ".cskills/xlsx/SKILL.md")).toBe(true);
+    expect(stageFrame(logical.frames, "skill")).toBeUndefined();
+    expect(upstreamCalls[0].anchors.length).toBe(0);
   });
 
   it("05 client-pinned decision_mode excel passthrough", async () => {
     const { run, upstreamCalls } = await runAndRecord({
       rel: "skills/05-decision-mode-excel-passthrough.json",
-      scenario: "decision_mode: excel repair passthrough (legacy path)",
+      scenario: "client-pinned decision_mode repair passthrough (legacy path)",
       semantics:
-        "decision_mode is REMOVED from the forwarded payload; envelope = passthrough (decided_by " +
-        "\"repair-passthrough\" — this attribute appears INSIDE the decision_skill block header and is " +
-        "pinned by block_sha256). Core xlsx skill + excel contract injected exactly as in fixture 04.",
+        "decision_mode is REMOVED from the forwarded payload; the header carries the RAW pinned " +
+        "string ('excel') and envelope = passthrough (decided_by \"repair-passthrough\"). " +
+        "2026-12-09: the artifact modes are gone, so no block and NO anchors ride the turn.",
       comparison: "byte-exact",
       rawBody: JSON.stringify({
         decision_mode: "excel",
@@ -232,7 +220,6 @@ describe("golden: skills (two-tier)", () => {
       }),
     });
     expect(run.headers["x-decision-mode"]).toBe("excel");
-    expect(upstreamCalls[0].anchors[0].kind).toBe("decision_skill");
-    expect(upstreamCalls[0].anchors[0].name).toBe("excel");
+    expect(upstreamCalls[0].anchors.length).toBe(0);
   });
 });

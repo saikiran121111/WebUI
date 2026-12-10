@@ -160,12 +160,13 @@ describe("keyframes stay inside the user turn, never the system block", () => {
     expect(sys.content).toContain("ninety-one hertz");
     expect(sys.content).not.toContain("image_url");
 
-    // The keyframe rides at the end of the final USER message.
+    // 2026-12-10: the saved-keyframes clause left with the media workers, so
+    // the user turn carries NO image_url part (turn.ts) — the old index's
+    // frames/ stay on disk and readable, never re-sent.
     const user = messages[messages.length - 1];
     expect(user.role).toBe("user");
     expect(Array.isArray(user.content)).toBe(true);
     const imgs = user.content.filter((p: any) => p.type === "image_url");
-    expect(imgs.length).toBe(1);
-    expect(imgs[0].image_url.url.startsWith("data:image/jpeg;base64,")).toBe(true);
+    expect(imgs.length).toBe(0);
   }, 120_000);
 });

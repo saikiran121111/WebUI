@@ -52,7 +52,11 @@ pub fn assess_vectors(meta: &IndexMeta, chunks: &[IndexChunk]) -> VectorAssessme
     let ragged = dims.len() > 1;
     let mismatched = match declared {
         Some(d) => {
-            let at_declared = dims.iter().find(|(x, _)| *x == d).map(|(_, n)| *n).unwrap_or(0);
+            let at_declared = dims
+                .iter()
+                .find(|(x, _)| *x == d)
+                .map(|(_, n)| *n)
+                .unwrap_or(0);
             at_declared != with_vec
         }
         None => false,
@@ -75,8 +79,7 @@ pub fn assess_vectors(meta: &IndexMeta, chunks: &[IndexChunk]) -> VectorAssessme
             MODE_LEXICAL_ONLY,
             Some(format!(
                 "ragged vector dimensions ({})",
-                keys
-                    .iter()
+                keys.iter()
                     .map(|k| k.to_string())
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -195,7 +198,10 @@ mod tests {
 
     #[test]
     fn consistent_dimension_is_hybrid_and_comparable() {
-        let a = assess_vectors(&stamped(2), &[chunk(0, vec![1.0, 0.0]), chunk(1, vec![0.0, 1.0])]);
+        let a = assess_vectors(
+            &stamped(2),
+            &[chunk(0, vec![1.0, 0.0]), chunk(1, vec![0.0, 1.0])],
+        );
         assert_eq!(a.mode, MODE_HYBRID);
         assert!(a.reason.is_none());
         assert_eq!(a.dim, Some(2));

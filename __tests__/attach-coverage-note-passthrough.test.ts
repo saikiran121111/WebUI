@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { attachmentParts } from "../lib/chat/client";
-import { processAttachment } from "../lib/files/docProcessor";
+import { processAttachment, validateAttachment } from "../lib/files/docProcessor";
 import type { Attachment } from "../lib/types";
 
 /**
@@ -37,25 +37,13 @@ const SPEECH_OK_VISUAL_FAIL =
 describe("coverageNote survives upload (processAttachment)", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("video with a frame-decode failure and valid speech: the note rides the Attachment", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        category: "video",
-        transcript: "The maintenance threshold is sixty one litres.",
-        frames: [],
-        durationSec: 12,
-        coverageNote: SPEECH_OK_VISUAL_FAIL,
-      }),
-    })));
+  it("video is refused at pick time with the capability note (2026-12-09)", () => {
+    // The frame-decode/speech workers left, so an .mp4 never reaches the
+    // extract endpoint: the cheap pick-time gate refuses it up front.
     const file = new File([new Uint8Array([0])], "clip.mp4", { type: "video/mp4" });
-    const att = await processAttachment(file, baseAtt("video"));
-    // Usable evidence survives…
-    expect(att.status).toBe("ready");
-    expect(att.transcript).toContain("sixty one litres");
-    // …and so does the coverage limitation (this is what the old upload dropped).
-    expect(att.coverageNote).toBe(SPEECH_OK_VISUAL_FAIL);
+    expect(() => validateAttachment(file)).toThrow(
+      /is video — this app reads text, documents and images\. Media uploads get no transcription, frame extraction, or processing worker/,
+    );
   });
 
   it("PDF with a visual-read failure and valid native text: note and text both ride", async () => {

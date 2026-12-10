@@ -5,7 +5,8 @@
  * - tokens.css    → CSS custom properties, scrollbars, reduced-motion
  * - code.css      → Shiki, code blocks, block-header controls
  * - markdown.css  → tables, prose, diagrams, charts, widgets
- * - document-viewers.css → XLSX/DOCX/PPTX/PDF/Resume/HTML/PowerBI viewers
+ * (2026-12-09: the document-viewers.css import left with the artifact
+ * viewers; styles/ now carries chat, code, web-results and settings only.)
  *
  * (cad-studio.css was removed 2026-11-06 when the built-in 3D/CAD viewers
  * were retired — Ruke plan Phase 4.)
@@ -14,4 +15,3 @@
 @import "../styles/tokens.css";
 @import "../styles/code.css";
 @import "../styles/markdown.css";
-@import "../styles/document-viewers.css";

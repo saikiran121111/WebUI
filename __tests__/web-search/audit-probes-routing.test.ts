@@ -7,7 +7,7 @@
  * WS13 (search-tracking variation srsltid shares a canonical identity).
  */
 import {it,expect,vi,afterEach} from 'vitest';
-import {deriveTaskScope,routesToBrowserTurn} from '@/lib/decision/task-scope';
+import {deriveTaskScope,isOperationalScope} from '@/lib/decision/task-scope';
 import {runSearchGate} from '@/lib/web-search/search-gate';
 import {normalizeUrl} from '@/lib/web-search/metasearch';
 afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
@@ -19,13 +19,13 @@ for(const [prompt,place] of [
 ])it('location is not a website destination: '+prompt,()=>{
  const scope=deriveTaskScope(prompt);
  expect(scope.targets.map(t=>t.phrase.toLowerCase()),JSON.stringify(scope)).not.toContain(place.toLowerCase());
- expect(routesToBrowserTurn(scope)).toBe(false);
+ expect(isOperationalScope(scope)).toBe(false);
 });
 it('control: explicit browser navigation retains its operational route',()=>{
- const scope=deriveTaskScope('Open Zepto website');expect(routesToBrowserTurn(scope)).toBe(true);expect(scope.targets[0].phrase).toMatch(/zepto/i);
+ const scope=deriveTaskScope('Open Zepto website');expect(isOperationalScope(scope)).toBe(true);expect(scope.targets[0].phrase).toMatch(/zepto/i);
 });
 it('control: actual job-site URL retains source affinity',()=>{
- const scope=deriveTaskScope('Find backend engineering jobs on careers.example.com');expect(scope.targets.some(t=>t.host==='example.com')).toBe(true);expect(routesToBrowserTurn(scope)).toBe(false);
+ const scope=deriveTaskScope('Find backend engineering jobs on careers.example.com');expect(scope.targets.some(t=>t.host==='example.com')).toBe(true);expect(isOperationalScope(scope)).toBe(false);
 });
 for(const prompt of [
  'Take your time do the through search and give me models because you did not mentioned the details of the models that is being used',

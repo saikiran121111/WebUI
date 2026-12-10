@@ -91,14 +91,15 @@ fn decision_route_fixtures_replay_byte_exact() {
 
 #[test]
 fn envelope_confidence_and_key_order_bytes() {
-    // §14 resolution + §4a: JS number rendering — an integral 1 renders as
-    // `1` (still pinned by the ruke-contracts passthrough golden), while
-    // post-§4a decision envelopes render as floats: JSON.stringify(0.8).
+    // §14 resolution: JS number rendering — an integral 1 renders as `1`
+    // (pinned by the ruke-contracts passthrough golden AND by the
+    // 2026-12-09 re-recorded route fixture: with the artifact modes gone
+    // every in-process envelope carries the honest integral 1).
     let fix = load("decision/01-route-excel-match.json");
     let r = decision_route(fix["request"]["rawBody"].as_str().unwrap());
     assert!(
-        r.body.contains("\"confidence\":0.8,"),
-        "confidence must serialize as `0.8`: {}",
+        r.body.contains("\"confidence\":1,"),
+        "confidence must serialize as integer `1`: {}",
         r.body
     );
     assert!(
@@ -150,16 +151,16 @@ fn intent_matcher_vectors_replay_full_envelope_fields() {
             v["stripped_prompt"].as_str().unwrap(),
             "trim for {prompt:?}"
         );
-        // §4a: honest per-outcome confidence (0.8 verb-bound, 0.5
-        // uncertain) — pinned per-vector by the re-recorded corpus.
+        // 2026-12-09: the §4a intent law left with the artifact modes —
+        // every vector routes in-process-standard at confidence 1, pinned
+        // per-vector by the re-recorded corpus.
         assert_eq!(
             env.confidence,
             v["confidence"].as_f64().expect("vector confidence"),
             "confidence for {prompt:?}"
         );
-        // F02: requested deliverables are recorded explicitly, in
-        // first-appearance order; a miss records none. This is what lets a
-        // multi-deliverable turn arm EVERY contract instead of losing one.
+        // The deliverable scans are gone; the re-recorded corpus pins the
+        // empty constraint list for every vector.
         assert_eq!(
             env.task_constraints,
             v["task_constraints"]
@@ -173,7 +174,9 @@ fn intent_matcher_vectors_replay_full_envelope_fields() {
     }
     let blank = &fix["blankMessage"];
     let env = get_decision_sync(blank["prompt"].as_str().unwrap(), &[]);
-    assert_eq!(env.decided_by, blank["decided_by"].as_str().unwrap()); // internal-only fallback
+    // 2026-12-09: an empty message routes in-process-standard like any
+    // other turn (the TS `getDecisionSync` has no empty-to-fallback branch).
+    assert_eq!(env.decided_by, blank["decided_by"].as_str().unwrap());
     assert_eq!(env.active_mode, RendererMode::StandardChat);
     assert_eq!(env.stripped_prompt, "");
     assert_eq!(env.skill_to_load, None);
@@ -295,45 +298,38 @@ fn unknown_slash_is_a_total_payload_noop_fixture_03() {
 }
 
 // ————— core-tier decision_skill block (skills/04, 05) —————
+//
+// 2026-12-09: the `.cskills` core tier and the decision_skill catalogue
+// block are retired, so a plain 'spreadsheet' turn routes standard_chat and
+// NO block is injected — the forwarded system content is the plain
+// policy/clock sequence, the anchors list is empty, and the response carries
+// no X-Used-Skill header.
 
 #[test]
-fn core_skill_decision_block_fixture_04_string_equal() {
+fn core_skill_decision_block_fixture_04_loads_nothing() {
     let fix = load("skills/04-core-skill-decision.json");
     let prompt = "build me a spreadsheet with the quarterly sales";
     let env = get_decision_sync(prompt, &[]);
-    assert_eq!(env.active_mode, RendererMode::Excel);
-    assert_eq!(env.skill_to_load, Some("xlsx"));
+    assert_eq!(env.active_mode, RendererMode::StandardChat);
+    assert_eq!(env.skill_to_load, None);
 
-    let block = build_decision_skill_block(&env, &repo_root()).expect("excel block");
-    let expected = upstream_system_content(&fix);
     assert_eq!(
-        block, expected,
-        "<decision_skill> block must be string-identical to the injected system content"
+        build_decision_skill_block(&env, &repo_root()),
+        None,
+        "the retired core tier injects no block"
     );
-    // 12077 = JS content length (UTF-16 units) as of the 2026-11-20 D-070
-    // re-record (the trailing sentence now permits catalogue fences instead of
-    // the old blanket "never emit other renderer fences"); the re-recorded
-    // block_bytes anchor below pins the UTF-8 length independently.
-    assert_eq!(js_len(&block), 12077, "UTF-16 units of the recorded block");
-
-    let anchor = &fix["upstreamCalls"][0]["anchors"][0];
-    assert_eq!(
-        sha256_hex(block.as_bytes()),
-        anchor["block_sha256"].as_str().unwrap()
+    // The re-recorded body carries the plain system sequence: the first
+    // system message is the response policy, not a decision_skill block.
+    assert!(
+        upstream_system_content(&fix).starts_with("RESPONSE POLICY FOR THIS ASSISTANT:"),
+        "fixture 04 system content"
     );
-    assert_eq!(
-        block.len(),
-        anchor["block_bytes"].as_u64().unwrap() as usize
-    );
-    let src = fs::read(repo_root().join(".cskills/xlsx/SKILL.md")).unwrap();
-    assert_eq!(
-        sha256_hex(&src),
-        anchor["sources"][0]["sha256"].as_str().unwrap(),
-        ".cskills source drifted since recording"
-    );
-    assert_eq!(
-        src.len(),
-        anchor["sources"][0]["bytes"].as_u64().unwrap() as usize
+    assert!(
+        fix["upstreamCalls"][0]["anchors"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "no skill anchor may ride the turn"
     );
 
     // §9 core-tier invisibility: the TS never sent a skill header here.
@@ -341,37 +337,35 @@ fn core_skill_decision_block_fixture_04_string_equal() {
 }
 
 #[test]
-fn repair_passthrough_envelope_block_fixture_05() {
+fn repair_passthrough_envelope_fixture_05_has_no_block() {
     let fix = load("skills/05-decision-mode-excel-passthrough.json");
     let env = DecisionEnvelope::passthrough(
-        RendererMode::Excel,
+        RendererMode::StandardChat,
         "re-emit the deliverable for this request",
     );
     assert_eq!(env.decided_by, "repair-passthrough");
     assert_eq!(env.confidence, 1.0);
-    assert_eq!(env.skill_to_load, Some("xlsx"));
-    assert_eq!(env.allowed_code_fence, mode_fence(RendererMode::Excel));
-    assert_eq!(env.allowed_code_fence, Some("xlsx"));
+    assert_eq!(env.skill_to_load, None);
+    assert_eq!(
+        env.allowed_code_fence,
+        mode_fence(RendererMode::StandardChat)
+    );
+    assert_eq!(env.allowed_code_fence, None);
 
-    let block = build_decision_skill_block(&env, &repo_root()).unwrap();
-    let expected = upstream_system_content(&fix);
     assert_eq!(
-        block, expected,
-        "passthrough block must be string-identical"
+        build_decision_skill_block(&env, &repo_root()),
+        None,
+        "the passthrough envelope injects no block"
     );
-
-    let anchor = &fix["upstreamCalls"][0]["anchors"][0];
-    assert_eq!(
-        sha256_hex(block.as_bytes()),
-        anchor["block_sha256"].as_str().unwrap()
+    assert!(
+        upstream_system_content(&fix).starts_with("RESPONSE POLICY FOR THIS ASSISTANT:"),
+        "fixture 05 system content"
     );
-    assert_eq!(
-        block.len(),
-        anchor["block_bytes"].as_u64().unwrap() as usize
-    );
-    let src = fs::read(repo_root().join(".cskills/xlsx/SKILL.md")).unwrap();
-    assert_eq!(
-        sha256_hex(&src),
-        anchor["sources"][0]["sha256"].as_str().unwrap()
+    assert!(
+        fix["upstreamCalls"][0]["anchors"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "no skill anchor may ride the turn"
     );
 }

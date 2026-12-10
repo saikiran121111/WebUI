@@ -54,19 +54,12 @@ async function testDecisionRouter() {
 
   const env1 = getDecisionSync("Make me an excel spreadsheet for my inventory", []);
   check(
-    "spreadsheet intent → excel mode, prompt untouched",
-    env1.active_mode === "excel" && env1.stripped_prompt === "Make me an excel spreadsheet for my inventory",
+    "every turn routes standard_chat, prompt untouched",
+    env1.active_mode === "standard_chat" && env1.stripped_prompt === "Make me an excel spreadsheet for my inventory",
   );
-
-  const env2 = getDecisionSync("write a word document with the project plan", []);
-  check("document intent → docs mode", env2.active_mode === "docs");
 
   const env3 = getDecisionSync("what is the best phone under 20000", []);
-  check(
-    "a research question stays standard_chat (no intent word)",
-    env3.active_mode === "standard_chat",
-    env3.active_mode,
-  );
+  check("a research question stays standard_chat", env3.active_mode === "standard_chat", env3.active_mode);
 
   const env4 = getDecisionSync("", []);
   check("empty message → fallback standard_chat", env4.active_mode === "standard_chat");

@@ -3,7 +3,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Attachment, ChatMode, Conversation, EffortLevel, Message } from "../lib/types";
 import { ChatClient, ChatClientError } from "../lib/chat/client";
 import { acceptsTurn, acceptsEdit } from "../lib/chat/composerGate";
-import { handleBrowserStage } from "../lib/browser-client/browserStore";
 import {
   compactConversation,
   type CompactResult,
@@ -16,14 +15,6 @@ import {
   type CompactThresholds,
 } from "../lib/chat/compactConfig";
 import { estimateConversationTokens, formatTokens } from "../lib/chat/tokens";
-import {
-  MAX_FENCE_REPAIRS,
-  applyFenceRepair,
-  extractFenceBody,
-  fenceRepairRequest,
-  findBrokenRenderFences,
-  type BrokenFence,
-} from "../lib/render/fenceRepair";
 import { isRendererMode, type RendererMode } from "../lib/decision/types";
 import { buildResearchToolDefs, closeOpenActivityEntries, decodeSseHeaders } from "../lib/chat/streamHelpers";
 import { sanitizeRichResult, type RichResult } from "../lib/web-search/rich-results";
@@ -41,18 +32,13 @@ export interface UseChatOptions {
   apiUrl?: string;
   apiKey?: string;
   /**
-   * Browser Use (brief #2 + user rescope 2026-11-07):
-   * `getBrowserSession` returns the ACTIVE conversation id — it rides
-   * EVERY chat send as research-journal/panel identity, never as a
-   * routing switch. `getBrowserArmed` returns true ONLY while the
-   * Browser Panel is OPEN at send time — the human's explicit "open
-   * browser" action; the SERVER combines it with the task-scope fold and
-   * the turn's words (task_scope::browser_activates) before the engine
-   * may run. Consulted at SEND time through refs — the caller wires them
-   * non-reactively (page.tsx) so panel state never re-renders the chat.
+   * `getConversationId` returns the ACTIVE conversation id — it rides
+   * EVERY chat send as `conversation_id` for research-journal and
+   * attachment identity, never as a routing switch. Consulted at SEND
+   * time through a ref — the caller wires it non-reactively (page.tsx)
+   * so chat state never re-renders the send path.
    */
-  getBrowserSession?: () => string | undefined;
-  getBrowserArmed?: () => boolean;
+  getConversationId?: () => string | undefined;
 }
 
 export interface UseChatReturn {
@@ -122,8 +108,7 @@ export function useChat({
   model = "",
   apiUrl,
   apiKey,
-  getBrowserSession,
-  getBrowserArmed,
+  getConversationId,
 }: UseChatOptions = {}): UseChatReturn {
   const [messages, setMessages] = useState<Message[]>([]);
   const [status, setStatus]   = useState<SendStatus>("complete");
@@ -159,11 +144,9 @@ export function useChat({
     }
     compactingRef.current = false;
   }, []);
-  // Latest getters without re-render coupling (Phase 10 browser markers).
-  const getBrowserSessionRef = useRef(getBrowserSession);
-  getBrowserSessionRef.current = getBrowserSession;
-  const getBrowserArmedRef = useRef(getBrowserArmed);
-  getBrowserArmedRef.current = getBrowserArmed;
+  // Latest getter without re-render coupling (conversation identity marker).
+  const getConversationIdRef = useRef(getConversationId);
+  getConversationIdRef.current = getConversationId;
 
   // Post-turn rebuild of the model-facing history, applied LAZILY. When a
   // turn ends we remember the LLM array as it stood BEFORE the turn (the
@@ -544,15 +527,8 @@ export function useChat({
     // Server phase frames (ruke_stage): real counts into the tracker, plus
     // web metadata that streamed turns deliver in-band instead of headers.
     if (ev.stage) {
-      // Browser Use (Phase 3 seam): browser:* frames steer the Browser
-      // Panel store (open/active/idle). The progress tracker still sees
-      // the frame below — we do not swallow stage events.
-      if (typeof ev.stage.stage === "string" && ev.stage.stage.startsWith("browser:")) {
-        // Audit #10: working_tab frames carry the SESSION+TURN+TAB
-        // qualifiers too (wire `tabId`/`turn` ⇔ Rust `tab_id`/`turn`); the
-        // store refuses cross-session and stale-turn frames with them.
-        handleBrowserStage(ev.stage.stage, ev.stage.session, ev.stage.tabId, ev.stage.turn);
-      }
+      // 2026-12-09: the browser:* panel frames left with the Browser
+      // Panel — web progress frames are untouched.
       if (ev.stage.stage === "web_meta") {
         const gateMeta = ev.stage.searchGate ?? ev.stage.researchLfm;
         // P5 rich-results transport: the frame carries the PresentationPlan
@@ -692,83 +668,9 @@ export function useChat({
     }
   }, [scheduleFlush, flushPending, closeReasoningInterval, fence]);
 
-  const runRepairRounds = useCallback(async (
-    assistantId: string,
-    history: any[],
-    effort: EffortLevel,
-    controller: AbortController,
-    decisionMode: RendererMode | null,
-    locate: (content: string) => BrokenFence[],
-    stopAfterFirstApply = false,
-  ): Promise<"clean" | "repaired" | "aborted" | "unrepaired"> => {
-    // F153 (2026-11-24): the TERMINAL-OUTCOME law. Every exit of a repair
-    // round resolves the "Auto-repairing…" badge: clean, applied, aborted,
-    // or — rounds exhausted with fences still broken — an honest terminal
-    // notice. The badge must never keep spinning on a finished turn.
-    const settleBadge = (badge: string | undefined) =>
-      setMessages(prev => prev.map(m =>
-        (m.id === assistantId && (m.fenceRepair !== undefined || badge !== undefined))
-          ? { ...m, fenceRepair: badge } : m));
-    for (let attempt = 0; attempt < MAX_FENCE_REPAIRS; attempt++) {
-      if (controller.signal.aborted) { settleBadge(undefined); return "aborted"; }
-      const content = streamContentRef.current;
-      const broken = locate(content);
-      if (broken.length === 0) {
-        settleBadge(undefined);
-        return "clean";
-      }
-
-      const lang = broken[0].lang;
-      setMessages(prev => prev.map(m => (m.id === assistantId ? { ...m, fenceRepair: "🔄 Auto-repairing the output…" } : m)));
-      // Real round count into the progress panel (auto-repair turns only).
-      const t = progressRef.current;
-      if (t && t.snapshot(Date.now()).state === "running") {
-        t.setRepair(attempt + 1, MAX_FENCE_REPAIRS);
-        setTurnProgress(t.snapshot(Date.now()));
-      }
-
-      let reply = "";
-      const client = new ChatClient(apiUrl, apiKey, model);
-      try {
-        await client.chat(
-          {
-            messages: [
-              ...history,
-              { role: "assistant", content },
-              { role: "user", content: fenceRepairRequest(broken[0]) },
-            ],
-            model,
-            stream: true,
-            reasoning_effort: effort === "off" ? undefined : effort,
-            decision_mode: decisionMode ?? undefined,
-          },
-          (ev) => { if (ev.content) reply += ev.content; },
-          controller.signal,
-        );
-      } catch {
-        settleBadge(undefined); // the turn is already ending on its own error
-        return "aborted";
-      }
-      if (controller.signal.aborted) { settleBadge(undefined); return "aborted"; }
-
-      const corrected = extractFenceBody(reply, lang);
-      if (!corrected) continue;
-      const repaired = applyFenceRepair(content, broken[0], corrected);
-      streamContentRef.current = repaired;
-      setMessages(prev => prev.map(m => (m.id === assistantId ? { ...m, content: repaired, fenceRepair: undefined } : m)));
-      if (stopAfterFirstApply) return "repaired";
-    }
-    // Rounds exhausted and a fence is still broken: the badge resolves to
-    // an honest terminal notice — the viewer card keeps the exact error.
-    settleBadge("Auto-repair did not produce a valid fence — the viewer shows the exact error.");
-    return "unrepaired";
-  }, [model, apiUrl, apiKey]);
-
-  // The 3D/CAD runtime-error repair path (requestFenceRepair) was removed
-  // 2026-11-06 when the Three.js/CAD viewers retired (Ruke plan Phase 4);
-  // anatomy auto-repair fell with the anatomy mode on 2026-11-07 (user
-  // directive). Streaming-completion auto-repair (runRepairRounds) stays
-  // for document fences.
+  // Artifact auto-repair rounds (fenceRepair.ts) left with the render
+  // viewers on 2026-12-09 — every fence is plain source now, nothing to
+  // validate or re-request.
 
   const runTurn = useCallback(async (text: string, opts: { mode?: ChatMode; attachments?: any[] } = {}): Promise<void> => {
     // Fold the finished previous turn into the model-facing array before
@@ -890,16 +792,12 @@ export function useChat({
           stream: true,
           reasoning_effort: curEffort === "off" ? undefined : curEffort,
           tools,
-          // Browser routing law (brief #2 + user rescope 2026-11-07):
-          // `browser_session` rides on EVERY chat send as conversation
-          // identity ONLY; `browser_armed` rides as true solely while the
-          // Browser Panel is open (the human's explicit "open browser"
-          // action). The SERVER arms the engine via
-          // task_scope::browser_activates (Operate fold ∧ armed-or-words)
-          // — plain web search never opens the panel. Still never set on
-          // compaction/fence-repair calls (their own paths).
-          browser_session: getBrowserSessionRef.current?.(),
-          browser_armed: getBrowserArmedRef.current?.() ? true : undefined,
+          // 2026-12-09: `conversation_id` replaces `browser_session` as
+          // the neutral conversation identity on EVERY chat send — the
+          // server consumes it as the research-journal/attachment key and
+          // strips it before upstream. Never set on compaction calls
+          // (their own paths).
+          conversation_id: getConversationIdRef.current?.(),
           // P1 clock grounding: the zone the user experiences "now" in.
           // The route answers time/date questions from the server clock
           // converted to this zone (never its own machine zone).
@@ -946,20 +844,9 @@ export function useChat({
       // F16: never run a repair/continuation round on a turn that failed, was
       // cancelled or ended mid-tool-round — those turns need a retry, not an
       // extra model call that "fixes" an answer the human never accepted.
-      if (!controller.signal.aborted && settlement.outcome === "success") {
-        const curMode = decisionModeRef.current;
-        await runRepairRounds(
-          assistantMsg.id,
-          requestHistory,
-          curEffort,
-          controller,
-          curMode,
-          (content) => findBrokenRenderFences(content, curMode),
-        );
-        // No mirror here — appending this turn to the model-facing base is
-        // queued in `finally` and applied lazily by materializeLlmHistory.
-        // Mirroring `messagesRef` would UNDO any compaction.
-      }
+      // F16 (repair rounds gone with the 2026-12-09 cleanup): a failed,
+      // cancelled or mid-tool-round turn needs a human retry, never an
+      // extra model call.
 
       const turnOutcome = settlement.outcome;
       if (turnOutcome === "cancelled" || controller.signal.aborted) {
@@ -1039,7 +926,7 @@ export function useChat({
       stopProgressTick();
       setStatus(prev => (prev === "streaming" ? "complete" : prev));
     }
-  }, [model, apiUrl, apiKey, handleEvent, runRepairRounds, flushPending,
+  }, [model, apiUrl, apiKey, handleEvent, flushPending,
       flushProgress, stopProgressTick, finishProgress, compact, materializeLlmHistory,
       closeReasoningInterval, closeOpenActivities]);
 
