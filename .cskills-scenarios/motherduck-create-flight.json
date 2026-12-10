@@ -1,9 +1,0 @@
-{
-  "skillName": "motherduck-create-flight",
-  "sourceRepo": "motherduckdb/agent-skills",
-  "enabled": true,
-  "autoUse": false,
-  "whenToUse": "",
-  "triggerKeywords": [],
-  "blockedReason": null
-}
