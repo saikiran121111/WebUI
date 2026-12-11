@@ -1,7 +1,8 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Attachment, ChatMode, Conversation, EffortLevel, Message } from "../lib/types";
+import type { Attachment, ChatMode, Conversation, EffortLevel, Message, VizStateEntry } from "../lib/types";
 import { ChatClient, ChatClientError } from "../lib/chat/client";
+import { buildVisualizeContext } from "../lib/render/visualize";
 import { acceptsTurn, acceptsEdit } from "../lib/chat/composerGate";
 import {
   compactConversation,
@@ -56,6 +57,12 @@ export interface UseChatReturn {
   stop: () => void;
   retry: () => void;
   edit: (id: string, newContent: string) => void;
+  /**
+   * Persist a ```visualize interaction state for one message (brief 2026-12-10
+   * §7). Rides the conversation document; the compact summary reaches the model
+   * on the NEXT send via `visualize_context`. Only meaningful state is kept.
+   */
+  updateVisualizeState: (messageId: string, vizId: string, entry: VizStateEntry) => void;
   clearError: () => void;
   setEffort: (level: EffortLevel) => void;
   effort: EffortLevel;
@@ -782,6 +789,12 @@ export function useChat({
       // message is appended to BOTH the UI history and the LLM history.
       const requestHistory = [...llmHistoryRef.current, userMsg];
 
+      // Generative presentation (brief 2026-12-10 §7): ride a COMPACT summary
+      // of this conversation's saved/submitted visualize state so the model can
+      // reason about interface interactions without the generated source. The
+      // route injects it as an ephemeral system block and strips it upstream.
+      const visualizeContext = buildVisualizeContext(messagesRef.current);
+
       // F16 (2026-11-15): `chat()` resolving is NOT proof the turn succeeded.
       // The stream now settles with an explicit terminal outcome, and this hook
       // — the owner of persistence, repair and status — must honour it.
@@ -790,7 +803,10 @@ export function useChat({
           messages: requestHistory,
           model,
           stream: true,
-          reasoning_effort: curEffort === "off" ? undefined : curEffort,
+          // 2026-12-10 reasoning-budget fix: "off" rides explicitly so the
+          // client maps it to reasoning_budget_tokens=0; omitting it left the
+          // provider default keeping thinking ON (~50k tokens at Medium).
+          reasoning_effort: curEffort,
           tools,
           // 2026-12-09: `conversation_id` replaces `browser_session` as
           // the neutral conversation identity on EVERY chat send — the
@@ -802,6 +818,7 @@ export function useChat({
           // The route answers time/date questions from the server clock
           // converted to this zone (never its own machine zone).
           timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          visualize_context: visualizeContext.length > 0 ? visualizeContext : undefined,
         },
         (ev) => handleEvent(ev, controller, turn),
         controller.signal,
@@ -1052,9 +1069,20 @@ export function useChat({
     }, 0);
   }, [send, releaseCompactOwnership]);
 
+  // Generative presentation (brief 2026-12-10 §7): persist one interaction
+  // state onto its message. messagesRef syncs on the next render; the persist
+  // effect in page.tsx writes the conversation once the turn has settled.
+  const updateVisualizeState = useCallback((messageId: string, vizId: string, entry: VizStateEntry) => {
+    setMessages(prev => prev.map(m =>
+      m.id === messageId
+        ? { ...m, vizState: { ...(m.vizState ?? {}), [vizId]: entry } }
+        : m,
+    ));
+  }, []);
+
   return {
     messages, status, error, isThinking, reasoningContent,
-    load, clear, send, stop, retry, edit,
+    load, clear, send, stop, retry, edit, updateVisualizeState,
     clearError: () => setError(null),
     setEffort, effort,
     turnProgress, dismissProgress,

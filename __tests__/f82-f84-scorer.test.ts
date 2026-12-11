@@ -67,11 +67,14 @@ describe("F82 refusal scorer: NEGATIVE CONTROL — asserted facts are not refusa
 });
 
 describe("F84 answer-body reader contract (source pins)", () => {
-  const chat = readFileSync(path.resolve(__dirname, "..", "components", "ChatMessage.tsx"), "utf8");
+  // The answer-body contract moved to the universal response entry point
+  // (brief 2026-12-10 §13 consolidation): ChatMessage delegates its answer
+  // body to UniversalResponseRenderer, which owns the msg-content div.
+  const universal = readFileSync(path.resolve(__dirname, "..", "components", "UniversalResponse.tsx"), "utf8");
   const spec = readFileSync(path.resolve(__dirname, "..", "tests", "fr-live-regression.spec.ts"), "utf8");
 
-  it("ChatMessage puts data-testid=answer-body on the semantic msg-content div", () => {
-    expect(chat).toMatch(/<div className="msg-content select-text" data-testid="answer-body">/);
+  it("UniversalResponse puts data-testid=answer-body on the semantic msg-content div", () => {
+    expect(universal).toMatch(/<div className="msg-content select-text" data-testid="answer-body">/);
   });
 
   it("the spec defines the ANSWER_BODY locator", () => {

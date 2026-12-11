@@ -12,7 +12,8 @@ import { buildDecisionSkillBlock } from "../../../lib/decision/skill-loader";
 import { foldTaskScope, type TaskScope } from "../../../lib/decision/task-scope";
 import { buildAttachmentTurn, stripAttachmentRefs } from "../../../lib/server/attachindex/turn";
 import { buildClockContext, sessionDateString } from "../../../lib/chat/clock-context";
-import { RESPONSE_POLICY } from "../../../lib/chat/response-policy";
+import { buildStandingPolicyBlock } from "../../../lib/chat/presentation";
+import { buildVisualizeContextBlock, type VisualizeContextEntry } from "../../../lib/render/visualize";
 import {
   MODE_FENCE,
   MODE_SKILL,
@@ -475,9 +476,14 @@ async function runTurnPipeline(
      *  no journaling, no rehydration (⇔ the internal bridge's
      *  conversationId contract on the Rust-orchestrated path). */
     conversationId?: string;
+    /** Generative presentation (brief 2026-12-10 §7): compact saved/submitted
+     *  visualize interaction state, captured in POST and deleted there. Injected
+     *  as an ephemeral system block so the model can reason about interface
+     *  interactions; never reaches upstream. Absent ⇒ no block. */
+    visualizeContext?: unknown[];
   },
 ): Promise<{ researchDisabled: boolean; turnDate: string; turnScope: TaskScope }> {
-  const { lastUserIdx, fullText, env, history, usedSkill, signal, stage, hasAttachmentRefs, hasInlineAttachment, model, turnTimezone, conversationId } = opts;
+  const { lastUserIdx, fullText, env, history, usedSkill, signal, stage, hasAttachmentRefs, hasInlineAttachment, model, turnTimezone, conversationId, visualizeContext } = opts;
 
   // 4) exactly ONE skill block for this turn (slash user skill wins)
   let skillBlockBytes = 0;
@@ -571,8 +577,17 @@ async function runTurnPipeline(
   //    system blocks so it sits immediately before the user turn.
   //    Rust twin: crates/ruke-server/src/chat/clock.rs (+ pipeline inject).
   const blockIdx = resolveTurnIndex(payload.messages, lastUserIdx);
-  injectSystemBefore(payload.messages, blockIdx, RESPONSE_POLICY);
+  // Step 7: the standing block = RESPONSE_POLICY + the permanent
+  // generative-presentation skill body (brief 2026-12-10). Riding the policy
+  // block keeps the frozen golden contract (no new message/stage/anchor).
+  injectSystemBefore(payload.messages, blockIdx, buildStandingPolicyBlock());
   injectSystemBefore(payload.messages, blockIdx + 1, buildClockContext({ now: turnInstant, browserTimezone: turnTimezone }));
+  // Generative presentation (brief 2026-12-10 §7): the compact interaction
+  // summary rides as an EPHEMERAL system block (this turn's payload copy only —
+  // the stored conversation never sees it). Rust twin: chat/pipeline.rs.
+  if (visualizeContext && visualizeContext.length > 0) {
+    injectSystemBefore(payload.messages, blockIdx + 2, buildVisualizeContextBlock(visualizeContext as VisualizeContextEntry[]));
+  }
 
   // One-line routing log: mode + deciding source + skill actually injected.
   log.info(
@@ -627,6 +642,13 @@ export async function POST(req: NextRequest) {
   // conversation_id, is consumed here — it must never reach the upstream.
   if (typeof payload?.timezone === "string") turnTimezone = payload.timezone;
   if (payload) delete payload.timezone;
+  // Generative presentation (brief 2026-12-10 §7): a COMPACT summary of the
+  // conversation's saved/submitted visualize interaction state. Captured here
+  // (same law as conversation_id / timezone — consumed, never upstream) and
+  // injected as an ephemeral system block by the turn pipeline.
+  const visualizeContext =
+    Array.isArray(payload?.visualize_context) ? payload.visualize_context : undefined;
+  if (payload) delete payload.visualize_context;
 
   if (payload?.purpose === "compact") {
     delete payload.purpose; // transport marker: never reaches the upstream
@@ -751,6 +773,7 @@ export async function POST(req: NextRequest) {
                 model,
                 turnTimezone,
                 conversationId,
+                visualizeContext,
               });
               stripAttachmentRefs(payload.messages);
               // Repair (brief §2/§4): THE MODEL DECIDES. The server-owned
@@ -827,6 +850,7 @@ export async function POST(req: NextRequest) {
         model,
         turnTimezone,
         conversationId,
+        visualizeContext,
       });
     }
   }

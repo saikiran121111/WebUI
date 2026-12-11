@@ -53,10 +53,10 @@ impl RendererMode {
     }
 }
 
-/// mode -> single core skill (mirror of `MODE_SKILL`; the 2026-12-09
-/// cleanup removed the `.cskills` tier, so no mode loads a skill).
-pub fn mode_skill(mode: RendererMode) -> Option<&'static str> {
-    let _ = mode;
+/// mode -> single core skill (mirror of `MODE_SKILL` in lib/decision/types.ts;
+/// null: no decision-engine skill block — the permanent generative-presentation
+/// skill is appended to the standing response policy at step 7, not routed here).
+pub fn mode_skill(_mode: RendererMode) -> Option<&'static str> {
     None
 }
 
@@ -207,7 +207,8 @@ mod tests {
     #[test]
     fn mode_tables_match_typescript_baseline() {
         // Frozen snapshot of MODE_SKILL / MODE_FENCE in lib/decision/types.ts
-        // (2026-12-09: the single mode loads no skill and names no fence).
+        // (the single mode names no decision-engine skill and no renderer fence;
+        // the generative-presentation skill rides the standing policy block).
         assert_eq!(mode_skill(RendererMode::StandardChat), None);
         assert_eq!(mode_fence(RendererMode::StandardChat), None);
     }

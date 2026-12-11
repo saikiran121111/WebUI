@@ -240,6 +240,16 @@ export interface EvidencePacket {
    * (`publishedAt`) is NEVER overwritten from it.
    */
   modifiedAt?: string;
+  /**
+   * Visual-quality brief (2026-12-10): the REAL image URLs the page carries
+   * (og/twitter share images first, then content <img> sources) — absolute
+   * http(s), deduped, capped. Surfaced in the read_page envelope's `images`
+   * list so the model can use exact URLs with `image:<url>` visual assets
+   * instead of guessing. ABSENT — never guessed — on tiers that fetched no
+   * HTML body (cache replay, jina markdown, adapter JSON) and on non-HTML
+   * documents.
+   */
+  images?: string[];
   extraction: "direct" | "jina-fallback" | "snippet-only";
   passages: EvidencePassage[];
   /**

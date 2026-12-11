@@ -1,15 +1,18 @@
 /**
- * Decision-driven skill loader: the ONE core skill named by the
- * DecisionEnvelope (from the invisible .cskills tier) plus the mode's
- * output contract. The 2026-12-09 cleanup retired the core tier and every
- * artifact contract, so plain chat loads no skill block at all.
+ * Decision-driven skill loader. The DecisionEnvelope names no core skill
+ * (`MODE_SKILL` is null — the 2026-12-09 cleanup retired the artifact
+ * catalogue), so plain chat injects NO decision_skill block. The permanent
+ * `generative-presentation` skill (brief 2026-12-10) is NOT routed through the
+ * decision envelope; it is appended to the standing response policy at step 7
+ * (lib/chat/presentation.ts ⇔ ruke-server chat/policy.rs), which keeps the
+ * frozen golden contract intact. This builder stays `null`, the honest mirror
+ * of ruke-decision's `build_decision_skill_block`.
  */
 import { type DecisionEnvelope } from "./types";
 
 /**
- * The single system block for this turn: matched core skill + active_mode's
- * output contract. With the core tier and contracts gone this is always
- * null — the main model sees the plain conversation with no injected block.
+ * The single system block for this turn: the matched core skill + output
+ * contract. With no mode naming a skill, this is always null.
  */
 export async function buildDecisionSkillBlock(
   _env: DecisionEnvelope,

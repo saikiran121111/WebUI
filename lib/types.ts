@@ -159,11 +159,26 @@ export interface Usage {
   totalTokens?: number;
   /** Tokens/s reported by the server when it exposes timings. */
   tokensPerSecond?: number;
+  /** Standard usage `completion_tokens_details.reasoning_tokens` (2026-12-10):
+   * the reasoning tokens the provider actually spent, kept separate from the
+   * answer's completion tokens so displayed usage is accurate. */
+  reasoningTokens?: number;
 }
 
 /* ── Messages ────────────────────────────────────────────────────────────── */
 
 export type MessageState = "streaming" | "complete" | "error" | "aborted";
+
+/**
+ * One persisted interaction state for a ```visualize sandbox (brief
+ * 2026-12-10 §7). `data` is bounded at the call site (fitStateData); only
+ * meaningful state is kept — never slider drags or keystrokes.
+ */
+export interface VizStateEntry {
+  kind: "saved" | "submitted";
+  data: unknown;
+  updatedAt: number;
+}
 
 export interface Message {
   id: string;
@@ -248,6 +263,15 @@ export interface Message {
   usedSkill?: string;
   /** Decision Engine mode for this reply: the ONLY renderer/validator allowed. */
   decisionMode?: RendererMode;
+  /**
+   * Universal generative presentation (brief 2026-12-10): persisted interaction
+   * state for this message's ```visualize sandboxes, keyed by stable viz id.
+   * `saved` = meaningful state worth keeping across reloads; `submitted` =
+   * structured input/results the model should see on the next inference turn
+   * (via the compact `visualize_context`, never the full generated source).
+   * Rides the conversation document like every other Message field.
+   */
+  vizState?: Record<string, VizStateEntry>;
   /**
    * Streaming reliability law (2026-11-12): REAL per-action web activity
    * from `web:activity` stage frames (search / read_page, started →

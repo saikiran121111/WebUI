@@ -1,8 +1,8 @@
 # Ruke WebUI — codebase state
 
-Updated: 2026-12-10 (overnight cleanup run). Branch `local`; audit base `3daa8df`, HEAD `10d5b45`
-("Restructured the whole UI" = V7 migration). All cleanup changes are left **uncommitted** for
-local review.
+Updated: 2026-12-11 (generative-presentation engine + F155 final visual/interaction fix).
+Branch `local`; audit base `3daa8df`, HEAD `10d5b45` ("Restructured the whole UI" = V7
+migration). All cleanup and engine changes are left **uncommitted** for local review.
 
 ## What ships now — a small Next.js + Rust app
 
@@ -82,6 +82,39 @@ local review.
   (`ruke-attach/src/turn.rs`); the `[ranking: …]` honesty line stays out of the
   `[coverage: …]` marker, ASCII-only. `ml-job.ts`/`rerank.ts` + rerank tests git rm'd.
 
+## Generative presentation engine (added 2026-12-10, final fix 2026-12-11 — F155)
+
+- One reserved ` ```visualize ` fence (`lib/render/visualize.ts`) renders a self-contained
+  HTML/CSS/JS fragment inside an opaque-origin sandbox iframe (`sandbox="allow-scripts"`,
+  never `allow-same-origin`, CSP `default-src 'none'; script-src 'unsafe-inline';
+  style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'`), mounted via
+  `components/render/GeneratedVisual.tsx` from `FenceRouter`/`UniversalResponseRenderer`;
+  every other fence stays escaped source (html-isolation law intact).
+- Host bridge `window.ruke.saveState/submit/sendMessage/getState/resolveAsset`
+  (postMessage validated by `event.source === iframe.contentWindow` + stable
+  `deriveVisualizeId` = cyrb53(messageId + NUL + source)); interaction state persists on
+  `Message.vizState` and a compact `visualize_context` (submitted = UNTRUSTED USER DATA)
+  rides the next turn. Heartbeat 3 s → stale 9 s → watchdog fallback; ready watchdog 6 s.
+- F155 fixes (all uncommitted): RC1 mount-frozen `initialState` (`useState` initializer) —
+  `saveState` during a drag no longer rebuilds srcdoc and reloads the live iframe;
+  RC2 note-only `VisualFallback` (no `<pre>{source}</pre>` leak) + `isMalformedVisualSource()`
+  gate (script/comment-only fences recover immediately, never mounted); RC3–RC5 skill
+  rewrite of `.cskills/generative-presentation/SKILL.md` (8,903 UTF-16 units ≤ 9,000 Rust
+  `load_core_skill_bundle` cap, F154 guard pinned): self-containment law (no orphaned
+  out-of-fence `<script>`), math-stays-native law, 7-step SVG geometry with margin
+  reservation + computed `viewBox` + precise anchors, dark-primary structural tokens
+  (`--viz-structure/-dark/-mid`, `--viz-error`; `.viz-node--dark/--mid/--selected`,
+  `.viz-fill-dark/-mid`, `.viz-annotation`, `.viz-connector--active`, `.viz-error-text`).
+- Image retrieval pipeline shipped end to end (`collectPageImages` → read_page `images`
+  envelope → `image:<url>` resolved host-side via SSRF-guarded `/api/visual-asset`,
+  `attachment:<name>` = upload dataUrl); live adoption by the model was 0 in every row of
+  both runs (F155-variance).
+- Evidence: baseline vs after exclusive-Playwright ledgers
+  `.data/quality-runs/generative-ui-quality-{baseline,after}.jsonl` +
+  `quality-{baseline,after}-<id>[-visual|-interact].png`; 12 fixture prompts in
+  `tests/fixtures/generative-ui-quality-prompts.json`; visual-emission rate 7/12 → 10/12,
+  f:0 on all after rows; `tests/visualize-fence.spec.ts` mocks pin RC1/RC2 regressions.
+
 ## Golden replay + fixtures
 
 - `rust-backend/fixtures/attachments/*.json` record TS-run upstream bodies;
@@ -131,3 +164,14 @@ the legacy Tailwind `bg-white/[0.07]` active class; the V7 restructure styles th
 sidebar row as `chat-item active`); fixed in one pass, reran exactly once →
 `1 passed`, exit 0, lock released. The launcher's param-block trailing comma
 (PowerShell 5.1 parse error) was fixed in the same pass.
+
+**F155 run evidence (2026-12-11):** `tsc --noEmit` 0; `__tests__/render/visualize.test.ts`
+41/41 (incl. 4 `isMalformedVisualSource` tests + the 9,000-unit skill-cap guard); full
+Vitest `2232 passed / 0 failed` (19 skipped); goldens re-recorded via the sanctioned TS
+seam `RUKE_GOLDEN_UPDATE=1 npx vitest run __tests__/rust-golden/` (56/56, skill body
+embedded in the standing block) then clean rerun 56/56 determinism; `cargo test -p
+ruke-server` (tmp target dir) lib 211/0 + attachment_replay 6/0 + golden_replay 19/0
+byte-identical; `contracts:check` OK. Exclusive live batches (`QUALITY_RUN_TAG=baseline`
+then `=after`, 12 ids, 4-id batches under the launcher): after ledger 10/12 visuals,
+f:0 everywhere, interaction steps ok:true on algorithm-animation/logistic-map/
+computing-timeline; open model-variance rows recorded in `testing/ISSUES.md` F155-variance.

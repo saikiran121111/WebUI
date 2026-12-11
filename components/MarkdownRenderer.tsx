@@ -16,7 +16,9 @@ import MarkdownTable from "./render/MarkdownTable";
 import FenceRouter from "./render/FenceRouter";
 import { looksLikeTree, looksLikeTreeStart } from "../lib/render/treeParse";
 import { containsMath } from "../lib/render/mathDetect";
+import { cutOpenVisualizeFence } from "../lib/render/visualize";
 import type { RendererMode } from "../lib/decision/types";
+import type { VizStateEntry } from "../lib/types";
 import { rehypeCitations } from "./render/citations";
 import { CitationPill } from "./web-results/CitationPreview";
 
@@ -25,6 +27,13 @@ export interface RenderContextValue {
   onSend?: (text: string) => void;
   allowInteractive: boolean;
   decisionMode?: RendererMode | null;
+  /** Identity + interaction plumbing for ```visualize sandboxes. */
+  messageId?: string;
+  conversationId?: string;
+  vizState?: Record<string, VizStateEntry>;
+  onVizState?: (vizId: string, entry: VizStateEntry) => void;
+  /** Resolve an approved asset reference to a data URL (conversation uploads). */
+  resolveAsset?: (ref: string) => string | null;
 }
 
 export const RenderContext = createContext<RenderContextValue>({
@@ -39,6 +48,12 @@ export interface MarkdownRendererProps {
   allowInteractive?: boolean;
   decisionMode?: RendererMode | null;
   citationMap?: Record<string, { url: string; title: string; domain: string; publishedAt?: string }>;
+  /** ```visualize sandbox identity + state (brief 2026-12-10). */
+  messageId?: string;
+  conversationId?: string;
+  vizState?: Record<string, VizStateEntry>;
+  onVizState?: (vizId: string, entry: VizStateEntry) => void;
+  resolveAsset?: (ref: string) => string | null;
 }
 
 interface MathModule {
@@ -63,6 +78,11 @@ export default memo(function MarkdownRenderer({
   allowInteractive = true,
   decisionMode,
   citationMap,
+  messageId,
+  conversationId,
+  vizState,
+  onVizState,
+  resolveAsset,
 }: MarkdownRendererProps) {
   const [mathMod, setMathMod] = useState<MathModule | null>(null);
 
@@ -93,14 +113,19 @@ export default memo(function MarkdownRenderer({
   }, [mathMod, citationMap]);
 
   const options = useMemo<RenderContextValue>(
-    () => ({ streaming, onSend, allowInteractive, decisionMode }),
-    [streaming, onSend, allowInteractive, decisionMode],
+    () => ({ streaming, onSend, allowInteractive, decisionMode, messageId, conversationId, vizState, onVizState, resolveAsset }),
+    [streaming, onSend, allowInteractive, decisionMode, messageId, conversationId, vizState, onVizState, resolveAsset],
   );
 
-  const source = useMemo(
-    () => (streaming ? stabilizeStreamingTables(content) : content),
-    [content, streaming],
-  );
+  // Streaming + truncation safety (brief 2026-12-10 §4): an UNTERMINATED
+  // ```visualize fence is never complete — whether the turn is still streaming
+  // or settled truncated — so its partial source is cut and never reaches the
+  // DOM or mounts a sandbox. Any visualize fence that reaches FenceRouter is
+  // therefore complete, and the sandbox mounts only on finished visual content.
+  const source = useMemo(() => {
+    const cut = cutOpenVisualizeFence(content);
+    return streaming ? stabilizeStreamingTables(cut) : cut;
+  }, [content, streaming]);
 
   return (
     <RenderContext.Provider value={options}>

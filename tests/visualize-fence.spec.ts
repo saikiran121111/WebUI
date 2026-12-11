@@ -1,0 +1,349 @@
+import { test, expect, type Page } from "@playwright/test";
+
+/**
+ * Universal generative presentation (brief 2026-12-10). The reserved
+ * ```visualize fence mounts the sandboxed renderer; ordinary code fences (```html
+ * and every other language) stay escaped source with ZERO preview iframes
+ * (criterion 22 — html-isolation.spec.ts pins that separately). Deterministic:
+ * the fence arrives through a mocked SSE stream (zero model traffic, zero
+ * inference load), so the run is fully reproducible.
+ */
+
+const ASSISTANT_DONE = '[data-testid="assistant-message"][data-state="complete"]';
+const VISUAL_IFRAME = '[data-testid="generated-visual"] iframe';
+
+async function mockStream(page: Page, content: string): Promise<void> {
+  await page.route("**/api/chat", async (route) => {
+    const frames: string[] = [];
+    const chunk = 96;
+    for (let i = 0; i < content.length; i += chunk) {
+      frames.push(`data: ${JSON.stringify({ choices: [{ delta: { content: content.slice(i, i + chunk) } }] })}\n\n`);
+    }
+    frames.push("data: [DONE]\n\n");
+    await route.fulfill({
+      status: 200,
+      headers: { "Content-Type": "text/event-stream", "x-decision-mode": "standard_chat" },
+      body: frames.join(""),
+    });
+  });
+}
+
+async function send(page: Page, text: string): Promise<void> {
+  const box = page.locator("textarea").first();
+  await box.click();
+  await box.fill(text);
+  await box.press("Enter");
+  await page.locator(ASSISTANT_DONE).first().waitFor({ timeout: 20_000 });
+}
+
+/** The sandboxed visual's content frame (srcdoc), waited until loaded. */
+async function visualFrame(page: Page) {
+  const iframe = page.locator(VISUAL_IFRAME).first();
+  await expect(iframe).toBeVisible({ timeout: 15_000 });
+  const handle = await iframe.elementHandle();
+  expect(handle).not.toBeNull();
+  const frame = await handle!.contentFrame();
+  expect(frame).not.toBeNull();
+  await frame!.waitForLoadState("load");
+  return frame!;
+}
+
+test("visualize fence renders a sandboxed interactive visual", async ({ page }) => {
+  const visual = [
+    '<div id="probe" class="viz-node-label">interactive visual</div>',
+    '<input id="slider" class="viz-input" type="range" min="0" max="10" value="4">',
+    "<script>",
+    "document.getElementById('probe').textContent = 'ran:' + (typeof window.ruke.saveState);",
+    "<\/script>",
+  ].join("\n");
+  await mockStream(page, "Here is a visual:\n```visualize\n" + visual + "\n```\nHope that helps.");
+  await page.goto("/");
+  await send(page, "show me a visual");
+
+  // The sandbox iframe exists with the opaque-origin sandbox flag ONLY.
+  const iframe = page.locator(VISUAL_IFRAME).first();
+  await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
+  const sandbox = await iframe.getAttribute("sandbox");
+  expect(sandbox).toBe("allow-scripts");
+  expect(sandbox).not.toContain("allow-same-origin");
+
+  // The model's markup rendered INSIDE the frame and its script ran (the bridge
+  // was present before it executed).
+  const frame = await visualFrame(page);
+  await expect(frame.locator("#probe")).toHaveText("ran:function");
+  await expect(frame.locator("#slider")).toBeVisible();
+  // Surrounding prose stays native (one continuous response).
+  await expect(page.locator('[data-testid="answer-body"]')).toContainText("Here is a visual:");
+  await expect(page.locator('[data-testid="answer-body"]')).toContainText("Hope that helps.");
+});
+
+test("generated script is isolated: no parent DOM access, bridge present, no network", async ({ page }) => {
+  const visual = [
+    '<div id="iso-probe" style="width:8px;height:8px;background:var(--viz-muted)"></div>',
+    "<script>",
+    "window.__bridgeOk = typeof window.ruke.saveState === 'function' &&",
+    "  typeof window.ruke.submit === 'function' && typeof window.ruke.sendMessage === 'function';",
+    "try { window.parent.document; window.__parentAccess = 'allowed'; }",
+    "catch (e) { window.__parentAccess = 'blocked'; }",
+    "fetch('http://example.invalid/x').then(() => { window.__net = 'allowed'; },",
+    "  () => { window.__net = 'blocked'; });",
+    "<\/script>",
+  ].join("\n");
+  await mockStream(page, "```visualize\n" + visual + "\n```");
+  await page.goto("/");
+  await send(page, "isolation probe");
+
+  const frame = await visualFrame(page);
+  // The host bridge (saveState/submit/sendMessage) exists inside the sandbox.
+  expect(await frame.evaluate(() => (window as any).__bridgeOk)).toBe(true);
+  // Opaque origin: the parent document is unreachable.
+  expect(await frame.evaluate(() => (window as any).__parentAccess)).toBe("blocked");
+  // connect-src 'none': arbitrary network is refused.
+  await frame.waitForFunction(() => (window as any).__net !== undefined, { timeout: 10_000 });
+  expect(await frame.evaluate(() => (window as any).__net)).toBe("blocked");
+});
+
+test("ordinary code fences stay source while the visualize fence renders (interleaving)", async ({ page }) => {
+  const content = [
+    "First the code:",
+    "```html",
+    "<h1>not executed</h1>",
+    "```",
+    "Then a visual:",
+    "```visualize",
+    '<div id="only-visual">generated</div>',
+    "```",
+    "Then more prose.",
+  ].join("\n");
+  await mockStream(page, content);
+  await page.goto("/");
+  await send(page, "interleave code and visual");
+
+  // Exactly ONE iframe — the visualize fence. The ```html fence is escaped
+  // source in a code block (criterion 22: ordinary code never executes).
+  await expect(page.locator("iframe")).toHaveCount(1);
+  const htmlBlock = page.locator('[data-testid="code-block"]').first();
+  await expect(htmlBlock.locator('[data-testid="code-body"]')).toContainText("<h1>not executed</h1>");
+  // The visual rendered inside the single sandbox frame.
+  const frame = await visualFrame(page);
+  await expect(frame.locator("#only-visual")).toHaveText("generated");
+  // Prose order preserved around the visual.
+  const body = page.locator('[data-testid="answer-body"]');
+  await expect(body).toContainText("First the code:");
+  await expect(body).toContainText("Then a visual:");
+  await expect(body).toContainText("Then more prose.");
+});
+
+test("a runaway loop inside the sandbox is recovered by the host watchdog", async ({ page }) => {
+  // The sandbox's heartbeat stops when a synchronous loop blocks its thread;
+  // the host's staleness watchdog then tears the iframe down and shows the
+  // readable fallback — the surrounding response is preserved. iframe isolation
+  // alone does NOT contain a hung loop; this is the recovery mechanism.
+  const visual = '<div id="p">start</div><script>while (true) { }</script>';
+  await mockStream(page, "Working on it:\n```visualize\n" + visual + "\n```");
+  await page.goto("/");
+  await send(page, "runaway loop");
+
+  // Prose before the fence survives.
+  await expect(page.locator('[data-testid="answer-body"]')).toContainText("Working on it:");
+  // The watchdog recovers the hung visual (~9s stale beat) into the fallback.
+  await expect(page.locator('[data-testid="generated-visual-fallback"]')).toBeVisible({ timeout: 25_000 });
+  // F155: the fallback is a short readable note — the raw implementation
+  // source (script text) NEVER leaks into the conversation.
+  await expect(page.locator('[data-testid="generated-visual-fallback"]')).not.toContainText("while (true)");
+  await expect(page.locator(".gen-visual-fallback-source")).toHaveCount(0);
+  await expect(page.locator('[data-testid="answer-body"]')).not.toContainText("while (true)");
+});
+
+test("a script-only visualize fence recovers to the fallback without mounting", async ({ page }) => {
+  // Malformed-source gate (F155): a fence whose entire content is a script
+  // has no renderable body — it is recovered immediately into the readable
+  // fallback, never mounted (and executed) as an empty sandbox.
+  await mockStream(page, "Here you go:\n```visualize\n<script>document.title = 'x';</script>\n```");
+  await page.goto("/");
+  await send(page, "script only");
+
+  await expect(page.locator('[data-testid="generated-visual-fallback"]')).toBeVisible({ timeout: 5_000 });
+  await expect(page.locator("iframe")).toHaveCount(0);
+  // The fallback note is short and readable; the script source is not shown.
+  await expect(page.locator('[data-testid="generated-visual-fallback"]')).not.toContainText("document.title");
+  await expect(page.locator('[data-testid="answer-body"]')).toContainText("Here you go:");
+});
+
+test("saveState during interaction does NOT reload the iframe", async ({ page }) => {
+  // RC1 regression (F155): the first ruke.saveState() updates Message.vizState;
+  // a reactive `initialState` would rebuild srcdoc and RELOAD the iframe
+  // mid-drag — sliders snap back to HTML defaults and focus is lost. The
+  // restored state is captured once at mount, so the live iframe survives.
+  const visual = [
+    '<div id="alive">init</div>',
+    '<input id="slider" type="range" min="0" max="100" value="10">',
+    "<script>",
+    "window.__alive = true;",
+    "document.getElementById('alive').textContent = 'mounted';",
+    "const s = document.getElementById('slider');",
+    "s.addEventListener('input', () => ruke.saveState({ value: Number(s.value) }));",
+    "<\/script>",
+  ].join("\n");
+  await mockStream(page, "```visualize\n" + visual + "\n```");
+  await page.goto("/");
+  await send(page, "slider persistence");
+
+  const frame = await visualFrame(page);
+  await expect(frame.locator("#alive")).toHaveText("mounted");
+
+  // Move the slider — the model script calls ruke.saveState on input.
+  await frame.locator("#slider").evaluate((node: HTMLInputElement) => {
+    node.value = "73";
+    node.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  // The persisted state lands in the host (vizState entry exists)…
+  await expect(page.locator('[data-testid="generated-visual"]')).toHaveAttribute("data-viz-id", /^viz_/);
+  // …and the SAME iframe instance is still alive: the mount-time marker and
+  // the current slider value survive — no reload, no snap-back to value="10".
+  expect(await frame.evaluate(() => (window as any).__alive)).toBe(true);
+  await expect(frame.locator("#slider")).toHaveValue("73");
+});
+
+test("the sandbox canvas blends with the conversation theme and keeps edge spacing", async ({ page }) => {
+  // User-facing report (2026-12-10): inside the dark conversation the visual
+  // painted an opaque white canvas and content touched all four edges while
+  // every automated check stayed green. This pins the two pixel-level laws:
+  // (a) the iframe element's used color-scheme matches the embedded root's
+  //     used color-scheme (CSS Color Adjustment Level 1: a mismatch makes the
+  //     browser paint an opaque canvas over `background: transparent`), and
+  //     (b) the renderer-owned body padding keeps 12-16px from every edge.
+  const visual = '<div id="edge-probe">content</div>';
+  await mockStream(page, "```visualize\n" + visual + "\n```");
+  await page.goto("/");
+  await send(page, "theme blend probe");
+
+  const iframe = page.locator(VISUAL_IFRAME).first();
+  await expect(iframe).toBeVisible({ timeout: 15_000 });
+  const frame = await visualFrame(page);
+
+  // (a) Used color-scheme synchronization: the host theme is dark in tests,
+  // so the iframe element must resolve to "dark" and the embedded root must
+  // declare the SAME used scheme — never the default `normal` (light).
+  const hostScheme = await iframe.evaluate((el) =>
+    getComputedStyle(el).colorScheme,
+  );
+  expect(hostScheme).toBe("dark");
+  const rootScheme = await frame.evaluate(() =>
+    getComputedStyle(document.documentElement).colorScheme,
+  );
+  expect(rootScheme).toBe(hostScheme);
+
+  // Pixel law: with the schemes matched, the computed canvas is the
+  // conversation's own transparent surface — never an opaque #FFFFFF.
+  const canvas = await frame.evaluate(() =>
+    getComputedStyle(document.body).backgroundColor,
+  );
+  expect(canvas).toBe("rgba(0, 0, 0, 0)");
+
+  // Theme change during an ACTIVE visual: V7 ships ONE theme (dark), so the
+  // scheme pair must stay synchronized and the sandbox must keep its DOM
+  // (no remount, so in-frame state survives appearance mutations).
+  await page.evaluate(() => document.documentElement.setAttribute("data-density", "compact"));
+  const hostScheme2 = await iframe.evaluate((el) => getComputedStyle(el).colorScheme);
+  const rootScheme2 = await frame.evaluate(() =>
+    getComputedStyle(document.documentElement).colorScheme,
+  );
+  expect(rootScheme2).toBe(hostScheme2);
+  await expect(frame.locator("#edge-probe")).toHaveText("content");
+
+  // (b) Renderer-owned spacing: 12-16px on all four edges of the embedded
+  // body, using the design tokens, with no margin on the visual wrapper.
+  const pad = await frame.evaluate(() => {
+    const cs = getComputedStyle(document.body);
+    return {
+      top: parseFloat(cs.paddingTop),
+      right: parseFloat(cs.paddingRight),
+      bottom: parseFloat(cs.paddingBottom),
+      left: parseFloat(cs.paddingLeft),
+      margin: parseFloat(cs.marginTop),
+    };
+  });
+  for (const edge of [pad.top, pad.right, pad.bottom, pad.left]) {
+    expect(edge).toBeGreaterThanOrEqual(12);
+    expect(edge).toBeLessThanOrEqual(16);
+  }
+  expect(pad.margin).toBe(0);
+
+  await page.screenshot({ path: "test-results/visualize-blend.png", fullPage: true });
+});
+
+test("ordinary text streams immediately and the completed visual renders independently", async ({ page }) => {
+  // Progressive streaming law (brief §4): prose appears as answer tokens
+  // arrive (no buffering of the whole response), and the visual mounts on
+  // fence close while the response is still generating trailing prose.
+  const visual = '<div id="s">ok</div>';
+  const content = "Lead prose.\n```visualize\n" + visual + "\n```\n" + "T".repeat(4000) + "\nTail prose.";
+  // Pace frames in the PAGE context (~64 chars/120ms) through a live
+  // ReadableStream Response: route.fulfill serializes its body over the
+  // channel as one string, so a Node-side stream would deliver every byte at
+  // once and measure no progressive streaming at all.
+  await page.addInitScript((text) => {
+    const native = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : (input as Request).url;
+      if (!url.includes("/api/chat")) return native(input, init);
+      const stream = new ReadableStream({
+        start(controller) {
+          const chunk = 64;
+          let i = 0;
+          const encoder = new TextEncoder();
+          const tick = () => {
+            if (i < text.length) {
+              // Browser byte streams require Uint8Array chunks; a raw string
+              // chunk reaches the app's TextDecoder.decode as a JS string.
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: text.slice(i, i + chunk) } }] })}\n\n`));
+              i += chunk;
+              setTimeout(tick, 120);
+            } else {
+              controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+              controller.close();
+            }
+          };
+          tick();
+        },
+      });
+      return Promise.resolve(new Response(stream, {
+        status: 200,
+        headers: { "content-type": "text/event-stream", "x-decision-mode": "standard_chat" },
+      }));
+    };
+  }, content);
+  await page.goto("/");
+  const box = page.locator("textarea").first();
+  await box.click();
+  await box.fill("stream probe");
+  const tSend = Date.now();
+  await box.press("Enter");
+  // First visible prose — before the stream ends (~2s of paced frames).
+  await expect(page.locator('[data-testid="answer-body"]')).toContainText("Lead prose.", { timeout: 4_000 });
+  const tText = Date.now();
+  // The visual mounts on fence close, mid-response (prose is not buffered).
+  await expect(page.locator(VISUAL_IFRAME)).toBeVisible({ timeout: 8_000 });
+  const tVisual = Date.now();
+  await page.locator(ASSISTANT_DONE).first().waitFor({ timeout: 20_000 });
+  const tDone = Date.now();
+  expect(tText - tSend).toBeLessThan(tDone - tSend);
+  expect(tVisual - tSend).toBeLessThan(tDone - tSend);
+  await expect(page.locator('[data-testid="answer-body"]')).toContainText("Tail prose.");
+});
+
+test("an unterminated visualize fence exposes no partial HTML", async ({ page }) => {
+  // The model's output ends mid-fence (truncated generation): the partial source
+  // must never reach the DOM and no sandbox mounts.
+  await mockStream(page, "Working on it:\n```visualize\n<div id=\"leak\">partial secret markup");
+  await page.goto("/");
+  await send(page, "truncated visual");
+
+  await expect(page.locator("iframe")).toHaveCount(0);
+  await expect(page.locator('[data-testid="generated-visual"]')).toHaveCount(0);
+  // The partial HTML source is not exposed anywhere in the answer.
+  await expect(page.locator('[data-testid="answer-body"]')).not.toContainText("partial secret markup");
+  // The prose before the fence still renders.
+  await expect(page.locator('[data-testid="answer-body"]')).toContainText("Working on it:");
+});

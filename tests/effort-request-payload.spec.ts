@@ -3,9 +3,11 @@ import { test, expect } from "@playwright/test";
 /**
  * Live proof of the Reasoning Effort control: the dropdown in the composer
  * (Off / Low / Medium / High / Max) must drive the `reasoning_effort` field
- * of the POST /api/chat payload, and "off" must omit it entirely
- * (lib/chat/client.ts buildBody law). The turn is stopped as soon as the
- * request lands, releasing the shared inference slot quickly.
+ * of the POST /api/chat payload, and "off" must ride explicitly with a zero
+ * `reasoning_budget_tokens` (lib/chat/client.ts buildBody law, fix
+ * 2026-12-10: dropping "off" left the provider default keeping thinking ON).
+ * The turn is stopped as soon as the request lands, releasing the shared
+ * inference slot quickly.
  */
 async function sendAndCapture(page: import("@playwright/test").Page, text: string) {
   const reqPromise = page.waitForRequest(
@@ -45,9 +47,11 @@ test.describe("reasoning effort", () => {
 
     const body = await sendAndCapture(page, "Reply with exactly: effort-max");
     expect(body.reasoning_effort).toBe("max");
+    // Extended = explicitly chosen, unlimited: no numeric budget rides.
+    expect(body.reasoning_budget_tokens).toBeUndefined();
   });
 
-  test("Off omits reasoning_effort from the upstream payload", async ({ page }) => {
+  test("Off rides explicitly with a zero reasoning budget", async ({ page }) => {
     test.setTimeout(120_000);
     await page.goto("http://localhost:3000/");
     await page.waitForTimeout(1500);
@@ -58,6 +62,7 @@ test.describe("reasoning effort", () => {
     await expect(toggle).toHaveAttribute("aria-label", "Reasoning effort: Off");
 
     const body = await sendAndCapture(page, "Reply with exactly: effort-off");
-    expect(body.reasoning_effort).toBeUndefined();
+    expect(body.reasoning_effort).toBe("off");
+    expect(body.reasoning_budget_tokens).toBe(0);
   });
 });

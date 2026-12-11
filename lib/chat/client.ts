@@ -8,6 +8,24 @@ import {
 
 const DEFAULT_URL = "/api/chat";
 
+/**
+ * Reasoning budget per effort level (2026-12-10 fix): the user's selected
+ * effort is forwarded as the provider-standard `reasoning_effort` word,
+ * paired with a numeric `reasoning_budget_tokens` cap — a REASONING budget,
+ * kept separate from the answer's `max_tokens` output budget. "off" rides
+ * explicitly (it used to be dropped, so the provider default kept thinking
+ * on); "max" is the explicitly chosen Extended level and sends no budget =
+ * unlimited. A budget expiry uses the provider's supported wrap-up pass, so
+ * the answer still transitions to completion instead of being cut off.
+ */
+const REASONING_BUDGET_BY_EFFORT: Record<string, number | undefined> = {
+  off: 0,
+  low: 1024,
+  medium: 4096,
+  high: 16384,
+  max: undefined,
+};
+
 export class ChatClientError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -74,8 +92,13 @@ export class ChatClient {
     if (req.temperature !== undefined) body.temperature = req.temperature;
     if (req.top_p !== undefined) body.top_p = req.top_p;
     if (req.max_tokens !== undefined) body.max_tokens = req.max_tokens;
-    if (req.reasoning_effort && req.reasoning_effort !== "off") {
+    if (req.reasoning_effort) {
+      // Forward the selected effort word as-is ("off" included — the old
+      // `!== "off"` guard dropped it, so the provider default kept thinking
+      // on) plus its reasoning-token budget, separate from max_tokens.
       body.reasoning_effort = req.reasoning_effort;
+      const budget = REASONING_BUDGET_BY_EFFORT[req.reasoning_effort];
+      if (budget !== undefined) body.reasoning_budget_tokens = budget;
     }
     if (req.tools?.length) body.tools = req.tools;
     // Fence-repair follow-ups pin their mode so the chat route skips the
@@ -90,6 +113,11 @@ export class ChatClient {
     // P1 clock grounding: the route consumes it for the <runtime_clock>
     // block and strips it before upstream (same law as conversation_id).
     if (req.timezone) body.timezone = req.timezone;
+    // Generative-presentation interaction state: a compact summary the route
+    // injects as an ephemeral system block and strips before upstream.
+    if (Array.isArray(req.visualize_context) && req.visualize_context.length > 0) {
+      body.visualize_context = req.visualize_context;
+    }
     if (body.stream) {
       body.stream_options = { include_usage: true };
     }

@@ -9,17 +9,23 @@
  */
 import { isValidElement, useContext, type ReactNode } from "react";
 import { looksLikeTree, looksLikeTreeStart } from "../../lib/render/treeParse";
+import { VISUALIZE_FENCE } from "../../lib/render/visualize";
 import { RenderContext } from "../MarkdownRenderer";
 import CodeBlock from "./CodeBlock";
+import GeneratedVisual from "./GeneratedVisual";
 import TreeBlock from "./TreeBlock";
 
 /**
  * Reads the fence language from the child's className, flattens the text
- * content, and renders it.  Box-drawing trees inside ```code keep their
+ * content, and renders it.  The reserved ```visualize fence mounts the
+ * universal sandboxed renderer; box-drawing trees inside ```code keep their
  * TreeBlock view; everything else is a plain code block.
  */
 export default function FenceRouter({ children }: { children?: ReactNode }) {
-  const { streaming, allowInteractive } = useContext(RenderContext);
+  const {
+    streaming, allowInteractive,
+    messageId, conversationId, vizState, onVizState, onSend, resolveAsset,
+  } = useContext(RenderContext);
 
   // react-markdown renders the inner <code> through our own override, so
   // the child's type is that component — not the string "code".
@@ -29,6 +35,21 @@ export default function FenceRouter({ children }: { children?: ReactNode }) {
   const childProps = codeChild.props as { className?: string; children?: ReactNode };
   const language = extractLanguage(childProps.className);
   const source = flattenText(childProps.children).replace(/\n$/, "");
+
+  // --- Generated visual (universal sandboxed renderer) -------------------
+  if (language === VISUALIZE_FENCE) {
+    return (
+      <GeneratedVisual
+        source={source}
+        messageId={messageId ?? ""}
+        conversationId={conversationId}
+        vizState={vizState}
+        onVizState={onVizState}
+        onSend={onSend}
+        resolveAsset={resolveAsset}
+      />
+    );
+  }
 
   // --- Box-drawing trees -------------------------------------------------
   const treeSource = streaming

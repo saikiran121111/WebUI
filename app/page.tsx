@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { ArrowDown, AlertCircle, RefreshCw } from "lucide-react";
 import ChatMessage from "../components/ChatMessage";
@@ -23,6 +23,7 @@ import { createNavOwner } from "../lib/chat/navOwner";
 import { showRetryBanner } from "../lib/chat/errorSurface";
 import { useTokenMeter } from "../hooks/useTokenMeter";
 import { listConversations, getConversation, saveConversation, deleteConversation as deleteConv, requestTitleGeneration } from "../lib/persistence";
+import { resolveAssetRef } from "../lib/render/visualize";
 import {
   initialFollowState, reduceFollow, shouldPin, pinTarget, anchorTarget, PIN_TOLERANCE_PX,
   type FollowAction, type FollowState, type ScrollerGeometry,
@@ -54,6 +55,7 @@ export default function HomePage() {
     send, stop, retry, edit, load, clear, setEffort, effort,
     turnProgress, dismissProgress,
     compact, compactState, activeTokenCount,
+    updateVisualizeState,
   } = useChat({
     model: process.env.NEXT_PUBLIC_MODEL_ID ?? "",
     // Research-journal + attachment identity (2026-12-09): a fresh
@@ -87,6 +89,18 @@ export default function HomePage() {
     if (compactState.isCompacting || status === "streaming") return;
     void compact("manual");
   }, [compact, compactState.isCompacting, status]);
+
+  // Trusted visual assets (brief refinement §1): the ONLY approved source for a
+  // ```visualize sandbox is this conversation's own uploaded images
+  // (Attachment.dataUrl). Local + secure — no network, no arbitrary URLs.
+  const conversationAttachments = useMemo(
+    () => messages.flatMap((m) => m.attachments ?? []),
+    [messages],
+  );
+  const resolveAsset = useCallback(
+    (ref: string) => resolveAssetRef(ref, conversationAttachments),
+    [conversationAttachments],
+  );
 
   // ---- F19: ONE following/free controller ---------------------------------
   // The decision LAW lives in the pure reducer lib/ui/scrollFollow.ts and is
@@ -620,6 +634,8 @@ export default function HomePage() {
                       message={m}
                       onEdit={edit}
                       onSend={(text) => runSend(text)}
+                      onVizState={(vizId, entry) => updateVisualizeState(m.id, vizId, entry)}
+                      resolveAsset={resolveAsset}
                     />
                     {/* Context-compaction divider: marks where the model-facing
                         history was folded into a summary. The original

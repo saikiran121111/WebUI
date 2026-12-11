@@ -384,6 +384,9 @@ function normaliseUsage(u: any, timings?: any): Usage {
     completionTokens: u?.completion_tokens,
     totalTokens: u?.total_tokens,
     tokensPerSecond: timings?.predicted_per_second,
+    // Standard OpenAI-compatible usage detail: the provider's actual reasoning
+    // token spend, kept separate from the answer's completion tokens.
+    reasoningTokens: u?.completion_tokens_details?.reasoning_tokens,
   };
 }
 

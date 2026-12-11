@@ -1172,6 +1172,9 @@ async function readOneUrl(
         ...(redirected ? { redirectedTo: packet.url } : {}),
         ...(packet.publishedAt !== undefined ? { publishedDate: packet.publishedAt } : {}),
         extraction: packet.extraction,
+        // Visual-quality brief (2026-12-10): the page's real image URLs —
+        // the model's discovery source for `image:<url>` visual assets.
+        ...(packet.images?.length ? { images: packet.images } : {}),
         ...(classification ? { classification } : {}),
         sourceId: packet.sourceId,
         passages: kept,

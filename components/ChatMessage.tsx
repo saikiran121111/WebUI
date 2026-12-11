@@ -3,13 +3,12 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Copy, Check, Pencil, CheckCircle2, AlertCircle, Zap, ChevronRight } from "lucide-react";
 import { cn } from "../lib/utils";
-import MarkdownRenderer from "./MarkdownRenderer";
+import UniversalResponseRenderer from "./UniversalResponse";
 import ProcessingStatus from "./ProcessingStatus";
 import RukeMark from "./ui/RukeMark";
 import { copyText } from "../lib/render/clipboard";
-import { RichResultsBlock } from "./web-results/RichResultRenderer";
 import { SourcesFooter } from "./web-results/SourcesPanel";
-import type { Message } from "../lib/types";
+import type { Message, VizStateEntry } from "../lib/types";
 import "../styles/messages.css";
 
 // A user message pasted longer than this starts collapsed to a few lines —
@@ -20,8 +19,12 @@ const USER_MSG_COLLAPSE_LINES = 12;
 interface ChatMessageProps {
   message: Message;
   onEdit: (messageId: string, newContent: string) => void;
-  /** Lets interactive widgets (```widget forms) send validated follow-ups. */
+  /** Lets interactive visuals (```visualize bridge) send validated follow-ups. */
   onSend?: (text: string) => void;
+  /** Persists a ```visualize interaction state for this message. */
+  onVizState?: (vizId: string, entry: VizStateEntry) => void;
+  /** Resolves an approved asset reference for this conversation's ```visualize sandboxes. */
+  resolveAsset?: (ref: string) => string | null;
 }
 
 /**
@@ -36,7 +39,7 @@ interface ChatMessageProps {
  * (thinking-trigger / "View reasoning" / "Hide reasoning" contracts) wearing
  * the V7 state-dot + chevron + elapsed styling; actions live in `.msg-tools`.
  */
-export default memo(function ChatMessage({ message, onEdit, onSend }: ChatMessageProps) {
+export default memo(function ChatMessage({ message, onEdit, onSend, onVizState, resolveAsset }: ChatMessageProps) {
   const { role, content, reasoning, reasoningMs, state, toolCalls, attachments, citations, error, usedSkill } = message;
   const isUser = role === "user";
   // A pasted URL is a piece of the user's own message — surface it as an
@@ -103,12 +106,6 @@ export default memo(function ChatMessage({ message, onEdit, onSend }: ChatMessag
       : undefined),
     [message.webCitations],
   );
-
-  // P5 rich-results surfaces (§57–§59): validated on BOTH servers and again
-  // client-side in useChat; the surfaces render UNDER the prose answer —
-  // they never replace it (§54), and they render as soon as the surface
-  // frames arrive, even mid-stream.
-  const richSurfaces = message.richResults?.length ? message.richResults : undefined;
 
   // ── User message ──────────────────────────────────────────────────────
   if (isUser) {
@@ -248,34 +245,16 @@ export default memo(function ChatMessage({ message, onEdit, onSend }: ChatMessag
           </div>
         )}
 
-        {/* Main content — user-selectable so answers (including their [S#]
-            source pills) can be copied/quoted in one motion. */}
-        {content && (
-          <div className="msg-content select-text" data-testid="answer-body">
-            <MarkdownRenderer
-              content={content}
-              streaming={state === "streaming"}
-              onSend={onSend}
-              decisionMode={message.decisionMode}
-              citationMap={citationMap}
-            />
-            {citations.length > 0 && (
-              <CitationsBlock citations={citations} />
-            )}
-          </div>
-        )}
-
-        {/* P5 rich-result surfaces (parallel to FenceRouter per §4 — artifacts
-            stay in markdown fences; retrieved web surfaces ride web_meta). */}
-        {richSurfaces && (
-          <div className="mt-3">
-            <RichResultsBlock
-              surfaces={richSurfaces}
-              citationMap={citationMap}
-              onFollowUp={onSend}
-            />
-          </div>
-        )}
+        {/* The answer — ONE universal rendering entry point: native markdown +
+            ```visualize sandboxes + citations + P5 rich-result surfaces, in
+            document order (brief 2026-12-10 §3/§13). */}
+        <UniversalResponseRenderer
+          message={message}
+          citationMap={citationMap}
+          onSend={onSend}
+          onVizState={onVizState}
+          resolveAsset={resolveAsset}
+        />
 
         {/* Streaming cursor */}
         {state === "streaming" && content && (
@@ -409,31 +388,6 @@ function ReasoningBlock({ text, reasoningMs, streaming }: {
           </div>
         </motion.div>
       )}
-    </div>
-  );
-}
-
-function CitationsBlock({ citations }: { citations: any[] }) {
-  return (
-    <div className="citations-block">
-      <div className="citations-heading">
-        Sources
-      </div>
-      {citations.map(c => (
-        <a key={c.n} href={c.url} target="_blank" rel="noopener noreferrer"
-          className="citation-row">
-          <span className="citation-index">[{c.n}]</span>
-          <div className="citation-body">
-            <div className="citation-title">
-              {c.title}
-            </div>
-            <div className="citation-domain">{c.domain}</div>
-          </div>
-          <svg className="citation-ext ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <path d="M7 17 17 7M7 7h10v10" />
-          </svg>
-        </a>
-      ))}
     </div>
   );
 }

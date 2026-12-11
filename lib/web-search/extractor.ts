@@ -55,6 +55,7 @@ import {
   detectMode,
   extractDocumentSync,
   extractPdfBytes,
+  collectPageImages,
 } from "./universal-extractor";
 import { normalizeBody, detectCharset } from "./charset-normalizer";
 import { urlSearchFallback, slugTriangulation, triangulatedPassageProvenance } from "./metasearch";
@@ -438,6 +439,13 @@ interface TierOutput {
    * replay, jina markdown, adapter JSON, wayback text).
    */
   times?: DeclaredTimes;
+  /**
+   * Visual-quality brief (2026-12-10): the page's REAL image URLs (og/twitter
+   * share images first, then content <img> sources) — absolute http(s),
+   * deduped, capped. Rides the HTML direct tier only; ABSENT — never guessed —
+   * on tiers without an HTML body and on non-HTML documents.
+   */
+  images?: string[];
 }
 
 /**
@@ -671,12 +679,18 @@ async function extractDirect(
   // how every temporal signal used to collapse into one "publishedAt".
   // Cost: two bounded regex passes over a body already paid for.
   const declared = parseDeclaredTimes(page.body);
+  // Visual-quality brief (2026-12-10): the page's REAL image URLs ride the
+  // tier output — og/twitter share images first, then content <img> sources,
+  // absolute http(s), deduped, capped. Absent (never guessed) when the page
+  // carries none or the parse fails.
+  const images = collectPageImages(html, page.resolvedUrl || url);
   return {
     tier: "direct",
     markdown: md,
     status: page.status,
     blocked: false,
     blockedReason: "",
+    ...(images.length ? { images } : {}),
     ...(page.resolvedUrl && page.resolvedUrl !== url
       ? { resolvedUrl: page.resolvedUrl }
       : {}),
@@ -1389,6 +1403,11 @@ export async function extractUrl(
     // no note, so a replay would silently launder it into a verified read.
     if (!crossed && !directOut.insecureTls) putCachedPage(url, directOut.markdown, "direct");
     applyDeclaredTimes(packet, directOut);
+    // Visual-quality brief (2026-12-10): real image URLs found on the page
+    // ride the packet → the read_page envelope's `images` list, the model's
+    // discovery source for `image:<url>` visual assets. Cache replay carries
+    // none (the cache stores text only) — an honest absence.
+    if (directOut.images?.length) packet.images = directOut.images;
     return { ...packet, classification: crossed ? "SUCCESS_REDIRECTED" : "SUCCESS_DIRECT" };
   }
 

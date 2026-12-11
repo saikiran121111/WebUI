@@ -412,6 +412,16 @@ describe("execReadPageTool envelope (⇔ rust exec_read_page)", () => {
     ]);
   });
 
+  it("carries the packet's real image URLs into the entry (visual-quality discovery)", async () => {
+    mocks.extractUrl.mockResolvedValueOnce(
+      packet({ images: ["https://cdn.example/hero.jpg", "https://site.example/img/inside.jpg"] }),
+    );
+    const out = await execReadPageTool(session(), { urls: ["https://site.example/a"] }, []);
+    expect((out as any).pages[0]).toMatchObject({
+      images: ["https://cdn.example/hero.jpg", "https://site.example/img/inside.jpg"],
+    });
+  });
+
   it("extractor throw classifies from the message", async () => {
     mocks.extractUrl.mockRejectedValueOnce(new Error("socket hang up"));
     const out = await execReadPageTool(session(), { urls: ["https://flaky.example"] }, []);

@@ -1,0 +1,325 @@
+"use client";
+/**
+ * GeneratedVisual — the ONE universal renderer for generated content (brief
+ * 2026-12-10 §3/§9). The model's ```visualize fragment runs inside an
+ * OPAQUE-ORIGIN sandboxed iframe (`allow-scripts`, never allow-same-origin)
+ * under a restrictive CSP, so it cannot reach the parent DOM, conversation
+ * storage, auth, cookies, the filesystem, internal APIs, the network, or
+ * popups. The host bridge (saveState / submit / sendMessage) is the only way
+ * back out, and every inbound message is bound to THIS iframe's contentWindow
+ * AND the stable viz id — origin is "null" for an opaque sandbox, so origin
+ * checks alone are never trusted.
+ *
+ * Native integration: transparent surface, automatic content height (no nested
+ * scrollbar), responsive width, host theme variables injected and kept live,
+ * host typography inherited. No borders, headers, preview labels or cards.
+ */
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  MAX_VISUALIZE_SOURCE_BYTES,
+  MAX_STATE_BYTES,
+  buildVisualizeDocument,
+  deriveVisualizeId,
+  fitStateData,
+  isMalformedVisualSource,
+  parseBridgeMessage,
+  type VizStateEntry,
+} from "../../lib/render/visualize";
+import "../../styles/visualize.css";
+
+/** Theme custom properties generated content inherits (tokens.css names). */
+const THEME_VARS = [
+  "--theme-bg", "--theme-workspace", "--theme-panel", "--theme-panel-2",
+  "--theme-input", "--theme-surface", "--theme-surface-2", "--theme-surface-3",
+  "--theme-hover", "--theme-active", "--theme-text", "--theme-text-soft",
+  "--theme-muted", "--theme-muted-2", "--theme-border", "--theme-border-strong",
+  "--theme-accent", "--theme-accent-soft", "--theme-shadow", "--theme-overlay",
+  "--theme-bubble", "--theme-bubble-text", "--theme-send", "--theme-send-text",
+  "--ruke-font", "--ruke-reading", "--chat-text", "--reading-line",
+  "--ui-scale", "--reading-max",
+];
+
+/** The host document root's USED color-scheme (tokens.css declares it). */
+function hostColorScheme(): string {
+  if (typeof window === "undefined") return "normal";
+  return getComputedStyle(document.documentElement).colorScheme || "normal";
+}
+
+/** Exact computed conversation background (token), never hardcoded white. */
+function hostBackground(): string {
+  if (typeof window === "undefined") return "#080808";
+  return getComputedStyle(document.documentElement).getPropertyValue("--theme-bg").trim() || "#080808";
+}
+
+function readThemeVars(): string {
+  if (typeof window === "undefined") return "";
+  const cs = getComputedStyle(document.documentElement);
+  const parts: string[] = [];
+  for (const name of THEME_VARS) {
+    const value = cs.getPropertyValue(name).trim();
+    if (value) parts.push(name + ":" + value);
+  }
+  // CSS Color Adjustment Level 1: when the iframe element's used color-scheme
+  // and the embedded root's used color-scheme disagree, the browser paints an
+  // OPAQUE canvas (light `normal` default = #FFFFFF) over `background:
+  // transparent`. Declare the host's scheme on the embedded root so the two
+  // used values match and the canvas stays transparent on every theme.
+  parts.push("color-scheme:" + hostColorScheme());
+  return parts.join(";");
+}
+
+/** Ready watchdog: a sandbox that never reports back is failed, not loading. */
+const READY_TIMEOUT_MS = 6000;
+/** A sandbox whose heartbeat is older than this (≈3 missed 3s beats) is hung. */
+const HEARTBEAT_STALE_MS = 9000;
+
+/**
+ * Resolve one asset reference for the sandbox. `image:<url>` is a RETRIEVED web
+ * image — the host fetches it through the SSRF-guarded /api/visual-asset route
+ * (the sandbox never networks). Any other reference is a conversation upload,
+ * resolved locally from the message's attachments. Returns a data URL or null.
+ */
+async function resolveVisualAssetRef(
+  ref: string | undefined,
+  resolveAttachment?: (r: string) => string | null,
+): Promise<string | null> {
+  if (typeof ref !== "string" || !ref) return null;
+  if (ref.startsWith("image:")) {
+    try {
+      const res = await fetch("/api/visual-asset", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ url: ref.slice("image:".length) }),
+      });
+      if (!res.ok) return null;
+      const j = await res.json();
+      return typeof j.dataUrl === "string" ? j.dataUrl : null;
+    } catch {
+      return null;
+    }
+  }
+  return resolveAttachment ? resolveAttachment(ref) : null;
+}
+
+type Status = "building" | "ready" | "failed";
+
+interface GeneratedVisualProps {
+  source: string;
+  messageId: string;
+  conversationId?: string;
+  /** Persisted state for this message's visuals, keyed by viz id. */
+  vizState?: Record<string, VizStateEntry>;
+  /** Persist an interaction state (bound to messageId by the provider). */
+  onVizState?: (vizId: string, entry: VizStateEntry) => void;
+  /** Explicit model follow-up requested by the interface. */
+  onSend?: (text: string) => void;
+  /** Resolve an approved asset reference to a data URL (conversation uploads). */
+  resolveAsset?: (ref: string) => string | null;
+}
+
+export default memo(function GeneratedVisual({
+  source,
+  messageId,
+  conversationId,
+  vizState,
+  onVizState,
+  onSend,
+  resolveAsset,
+}: GeneratedVisualProps) {
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const [status, setStatus] = useState<Status>("building");
+  const [height, setHeight] = useState(0);
+  const lastBeatRef = useRef(Date.now());
+
+  const vizId = useMemo(() => deriveVisualizeId(messageId, source), [messageId, source]);
+  const tooBig = source.length > MAX_VISUALIZE_SOURCE_BYTES;
+  // A source with no renderable content once scripts/comments are stripped is
+  // malformed — recover it into the readable fallback WITHOUT ever mounting
+  // (and executing) the empty sandbox.
+  const invalid = tooBig || isMalformedVisualSource(source);
+
+  // Interaction-reload law (F155): the restored state is captured ONCE at
+  // mount. A reactive `vizState?.[vizId]?.data` would change on the FIRST
+  // ruke.saveState() → new srcdoc → the iframe RELOADS mid-drag, snapping
+  // sliders back to HTML defaults and losing focus/pointer capture — the
+  // "controls appear but do not update anything" report.
+  const [initialState] = useState(() => vizState?.[vizId]?.data ?? null);
+
+  // srcdoc depends on source + id + frozen restored state ONLY — never the
+  // live theme, so a theme change posts an update instead of remounting
+  // (interaction state survives theme switches and unrelated re-renders).
+  const srcdoc = useMemo(() => {
+    if (invalid) return "";
+    return buildVisualizeDocument({ source, initialState, vizId, themeVars: readThemeVars() });
+  }, [invalid, source, initialState, vizId]);
+
+  // ── Inbound bridge: bind to THIS iframe + the stable viz id ──────────
+  useEffect(() => {
+    if (invalid) return;
+    const onMessage = (e: MessageEvent) => {
+      // Binding law: the sender must be this component's iframe. An opaque
+      // sandbox posts with origin "null", so the source check is the real gate.
+      if (e.source !== iframeRef.current?.contentWindow) return;
+      const msg = parseBridgeMessage(e.data, vizId);
+      if (!msg) return;
+      switch (msg.type) {
+        case "ready":
+          setStatus("ready");
+          break;
+        case "resize": {
+          const h = (msg.payload as { height?: number } | null)?.height;
+          if (typeof h === "number" && h > 0) setHeight(Math.min(h, 20000));
+          break;
+        }
+        case "saveState":
+        case "submit": {
+          const data = (msg.payload as { data?: unknown } | null)?.data ?? null;
+          onVizState?.(vizId, {
+            kind: msg.type === "submit" ? "submitted" : "saved",
+            data: fitStateData(data),
+            updatedAt: Date.now(),
+          });
+          break;
+        }
+        case "sendMessage": {
+          const text = (msg.payload as { text?: string } | null)?.text;
+          if (typeof text === "string" && text.trim()) onSend?.(text);
+          break;
+        }
+        case "resolveAsset": {
+          // Trusted asset (brief refinement §1): image:<url> is fetched through
+          // the SSRF-guarded host route; attachment refs resolve locally. Reply
+          // with the data URL (or null) — the sandbox never networks.
+          const ref = (msg.payload as { ref?: string } | null)?.ref;
+          void resolveVisualAssetRef(ref, resolveAsset).then((dataUrl) => {
+            iframeRef.current?.contentWindow?.postMessage(
+              { __ruke: "host", action: "asset", ref: ref ?? null, dataUrl }, "*",
+            );
+          });
+          break;
+        }
+        case "heartbeat":
+          lastBeatRef.current = Date.now();
+          break;
+        case "error":
+          setStatus("failed");
+          break;
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [invalid, vizId, onVizState, onSend, resolveAsset]);
+
+  // ── Liveness recovery (brief refinement §3): a runaway loop blocks the
+  //    sandbox's heartbeat interval, so the beat goes stale and the visual is
+  //    recovered (removed → surrounding response preserved). iframe isolation
+  //    alone does not contain a hung loop. ─────────────────────────────────
+  useEffect(() => {
+    if (invalid || status !== "ready") return;
+    lastBeatRef.current = Date.now();
+    const t = setInterval(() => {
+      if (Date.now() - lastBeatRef.current > HEARTBEAT_STALE_MS) {
+        setStatus("failed");
+      }
+    }, 3000);
+    return () => clearInterval(t);
+  }, [invalid, status]);
+
+  // ── Ready watchdog ───────────────────────────────────────────────────
+  useEffect(() => {
+    if (invalid || status !== "building") return;
+    const t = setTimeout(() => setStatus(s => (s === "building" ? "failed" : s)), READY_TIMEOUT_MS);
+    return () => clearTimeout(t);
+  }, [invalid, status]);
+
+  // ── Live theme: re-post on appearance/theme attribute changes ────────
+  useEffect(() => {
+    if (invalid) return;
+    const push = () => {
+      const el = iframeRef.current;
+      if (el) el.style.colorScheme = hostColorScheme();
+      iframeRef.current?.contentWindow?.postMessage(
+        { __ruke: "host", action: "theme", vars: readThemeVars() }, "*",
+      );
+    };
+    const obs = new MutationObserver(push);
+    obs.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "data-density", "data-text-size", "data-reduce-outlines"],
+    });
+    return () => obs.disconnect();
+  }, [invalid]);
+
+  // ── Off-screen pause: tell the sandbox when it is not visible ────────
+  useEffect(() => {
+    if (invalid || status !== "ready") return;
+    const el = iframeRef.current;
+    if (!el) return;
+    const obs = new IntersectionObserver(entries => {
+      const visible = !!entries[0]?.isIntersecting;
+      el.contentWindow?.postMessage({ __ruke: "host", action: "visibility", visible }, "*");
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [invalid, status]);
+
+  if (tooBig) {
+    return <VisualFallback vizId={vizId} reason="This visual is too large to render safely." />;
+  }
+  if (isMalformedVisualSource(source)) {
+    return <VisualFallback vizId={vizId} reason="This visual came through empty and could not be rendered." />;
+  }
+  if (status === "failed") {
+    return <VisualFallback vizId={vizId} reason="This visual could not be rendered." />;
+  }
+
+  return (
+    <div
+      className="gen-visual"
+      data-testid="generated-visual"
+      data-viz-id={vizId}
+      data-conversation={conversationId ?? undefined}
+    >
+      {status === "building" && (
+        <div className="gen-visual-building" aria-live="polite">Preparing visual…</div>
+      )}
+      <iframe
+        ref={iframeRef}
+        title="Generated visual"
+        sandbox="allow-scripts"
+        srcDoc={srcdoc}
+        scrolling="no"
+        loading="lazy"
+        onError={() => setStatus("failed")}
+        style={{
+          display: "block",
+          width: "100%",
+          height: height > 0 ? height + "px" : "0px",
+          border: "none",
+          // Fallback law (brief §2): if a browser still paints an opaque
+          // canvas over `transparent`, the exact COMPUTED conversation
+          // background shows through — never a hardcoded black/white.
+          background: "transparent",
+          backgroundColor: hostBackground(),
+          // The host root's USED scheme, not "light dark" auto — auto resolves
+          // to the OS preference, which disagreed with the dark embedded root
+          // and painted the opaque white canvas.
+          colorScheme: hostColorScheme(),
+        }}
+      />
+    </div>
+  );
+});
+
+/**
+ * Readable fallback: a short honest note ONLY (F155). The raw implementation
+ * source is NEVER dumped into the conversation — a failed visual must not
+ * leak its markup/scripts as visible text. The surrounding response stays.
+ */
+function VisualFallback({ vizId, reason }: { vizId: string; reason: string }) {
+  return (
+    <div className="gen-visual-fallback" data-testid="generated-visual-fallback" data-viz-id={vizId}>
+      <p className="gen-visual-fallback-note">{reason}</p>
+    </div>
+  );
+}

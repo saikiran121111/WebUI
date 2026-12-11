@@ -111,6 +111,11 @@ pub async fn run_turn_pipeline(
     // left with the panel, so there is no arming signal and no
     // browser-routed turn anymore.
     conversation: Option<&str>,
+    // Generative presentation (brief 2026-12-10 §7): the compact
+    // `visualize_context` the handler captured (and stripped) from the POST —
+    // injected as an ephemeral system block, never upstream. ⇔ TS
+    // `opts.visualizeContext`. None/empty ⇒ no block.
+    visualize_context: Option<&[Value]>,
     span: &Span,
 ) -> PipelineOutcome {
     let mut outcome = PipelineOutcome::default();
@@ -316,9 +321,19 @@ pub async fn run_turn_pipeline(
         // AFTER the step-4 skill / step-5 evidence blocks), clock immediately
         // before the user turn. ⇔ TS route step 7.
         let block_idx = resolve_turn_index(messages, last_user_idx);
-        inject_system_before(messages, block_idx, policy::RESPONSE_POLICY.to_string());
+        // Step 7: standing block = RESPONSE_POLICY + the generative-presentation
+        // skill body (brief 2026-12-10), byte-identical to the TS injection.
+        inject_system_before(messages, block_idx, policy::build_standing_policy_block(&state.root));
         let block = clock::build_clock_block(turn_timezone, turn_now);
         inject_system_before(messages, block_idx + 1, block);
+        // Generative presentation (brief 2026-12-10 §7): the compact
+        // interaction summary rides as an EPHEMERAL system block (this request's
+        // payload copy only). ⇔ TS route step 7 visualize_context injection.
+        if let Some(ctx) = visualize_context {
+            if !ctx.is_empty() {
+                inject_system_before(messages, block_idx + 2, policy::build_visualize_context_block(ctx));
+            }
+        }
     }
 
     tracing::info!(
@@ -364,6 +379,10 @@ pub async fn pump_progress(
     // from the payload there) — threaded to the pipeline like
     // `conversation`.
     turn_timezone: Option<String>,
+    // Generative presentation (brief 2026-12-10 §7): handler-captured compact
+    // `visualize_context` (already stripped from the payload there) — injected
+    // as an ephemeral system block by the pipeline. ⇔ TS opts.visualizeContext.
+    visualize_context: Option<Vec<Value>>,
     mut ch: ProgressChannel,
 ) {
     let decision_mode = decision_mode.as_str();
@@ -390,6 +409,7 @@ pub async fn pump_progress(
         &model,
         turn_timezone.as_deref(),
         conversation.as_deref(),
+        visualize_context.as_deref(),
         &span,
     )
     .await;

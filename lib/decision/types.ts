@@ -22,7 +22,13 @@ export function isRendererMode(value: unknown): value is RendererMode {
   return typeof value === "string" && LEGACY_MODES.has(value.toLowerCase());
 }
 
-/** mode -> single core skill (null: the .cskills tier is gone). */
+/**
+ * mode -> single core skill (null: no decision-engine skill block). The
+ * permanent `generative-presentation` skill (brief 2026-12-10) is NOT routed
+ * through the decision envelope — it is appended to the standing response
+ * policy at step 7 so the frozen golden contract (skill_to_load, block
+ * sequence, stage frames, anchors) stays intact. See lib/chat/presentation.ts.
+ */
 export const MODE_SKILL: Record<RendererMode, string | null> = {
   standard_chat: null,
 };

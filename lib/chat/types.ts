@@ -37,6 +37,15 @@ export interface ChatRequest {
    * conversation_id — it never reaches upstream.
    */
   timezone?: string;
+  /**
+   * Universal generative presentation (brief 2026-12-10 §7): a COMPACT summary
+   * of this conversation's saved/submitted ```visualize interaction state, so
+   * the model can reason about what the user did inside an interface without
+   * the full generated source riding the history. The chat route injects it as
+   * an ephemeral system block and strips the key before forwarding — it never
+   * reaches upstream (same law as conversation_id / timezone).
+   */
+  visualize_context?: unknown[];
 }
 
 /**

@@ -518,6 +518,60 @@ function extractStructuralSync(html: string): string {
     return html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
   }
 }
+/**
+ * Visual-quality brief (2026-12-10): collect the page's REAL image URLs so
+ * retrieved web images become DISCOVERABLE — an image-URL resolver alone is
+ * not an image search. OpenGraph/Twitter share images come first (most
+ * representative of the page), then content <img> sources in document order.
+ *
+ * Laws: absolute http(s) URLs only (relative resolved against baseUrl;
+ * data:/non-http skipped — the host asset fetch re-validates every URL
+ * through the SSRF guard anyway), declared-1px tracking pixels skipped,
+ * deduped, capped. Malformed HTML yields []. These are URLs the page actually
+ * carries — never synthesized; a page without real images honestly yields none.
+ */
+export function collectPageImages(html: string, baseUrl: string, cap = 8): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw: unknown): void => {
+    if (out.length >= cap || typeof raw !== "string") return;
+    const value = raw.trim();
+    if (!value || value.startsWith("data:") || value.length > 2048) return;
+    let abs: string;
+    try {
+      abs = new URL(value, baseUrl).href;
+    } catch {
+      return;
+    }
+    if (!/^https?:\/\//i.test(abs)) return;
+    const key = abs.split("#")[0];
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(abs);
+  };
+  try {
+    const w: any = parseHTML(html);
+    const doc = w?.document ?? w;
+    for (const sel of [
+      'meta[property="og:image"]',
+      'meta[property="og:image:secure_url"]',
+      'meta[name="twitter:image"]',
+    ]) {
+      doc.querySelectorAll(sel).forEach((el: any) => push(el?.getAttribute?.("content")));
+    }
+    doc.querySelectorAll("img").forEach((img: any) => {
+      const width = img?.getAttribute?.("width");
+      const height = img?.getAttribute?.("height");
+      if (width === "1" || height === "1") return; // tracking pixel
+      const src = img?.getAttribute?.("src") || img?.getAttribute?.("data-src");
+      push(src);
+    });
+  } catch {
+    /* linkedom parse failed — no images, never a guess */
+  }
+  return out;
+}
+
 function extractDocsSync(html: string): string {
   try {
     const w: any = parseHTML(html);

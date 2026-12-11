@@ -1,15 +1,16 @@
-//! `buildDecisionSkillBlock(env, root)` from
-//! `lib/decision/skill-loader.ts`. The 2026-12-09 cleanup retired the
-//! `.cskills` core tier and every artifact contract, so plain chat loads
-//! NO skill block at all — the main model sees the plain conversation with
-//! no injected block. `None` is the honest mirror of the TS `null`.
+//! `buildDecisionSkillBlock(env, root)` from `lib/decision/skill-loader.ts`.
+//! The decision envelope names no core skill (`MODE_SKILL` is null), so plain
+//! chat injects NO decision_skill block. The permanent `generative-presentation`
+//! skill (brief 2026-12-10) is appended to the STANDING RESPONSE POLICY at step
+//! 7 (ruke-server chat/pipeline.rs ⇔ app/api/chat/route.ts), which keeps the
+//! frozen golden contract — skill_to_load, the block sequence, stage frames and
+//! anchors — intact. `None` is the honest mirror of the TS `null`.
 
 use std::path::Path;
 
 use ruke_contracts::decision::DecisionEnvelope;
 
-/// `buildDecisionSkillBlock`. Always `None`: with the core tier and the
-/// contracts gone, `skill_to_load` is null and `mode_contract` is null, so
+/// `buildDecisionSkillBlock`. Always `None`: the envelope names no skill, so
 /// there is nothing to wrap. `root` is kept for call-compatibility.
 pub fn build_decision_skill_block(_env: &DecisionEnvelope, _root: &Path) -> Option<String> {
     None

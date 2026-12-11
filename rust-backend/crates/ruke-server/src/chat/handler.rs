@@ -115,6 +115,20 @@ async fn chat_inner(state: AppState, turn: &TurnContext, req: Request) -> Respon
         attach::remove_key(p, "timezone");
     }
 
+    // (2d) Generative presentation (brief 2026-12-10 §7): the compact
+    // `visualize_context` array is captured here and STRIPPED before anything
+    // else runs (same law as conversation_id / timezone — never upstream); the
+    // pipeline injects it as an ephemeral system block. ⇔ route.ts POST.
+    let visualize_context = payload
+        .as_ref()
+        .and_then(|p| p.get("visualize_context"))
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+        .cloned();
+    if let Some(p) = payload.as_mut() {
+        attach::remove_key(p, "visualize_context");
+    }
+
     // (3)
     let model: String = payload
         .as_ref()
@@ -266,6 +280,7 @@ async fn chat_inner(state: AppState, turn: &TurnContext, req: Request) -> Respon
                         // loop left, so this is the plain id).
                         conversation_id.clone(),
                         turn_timezone.clone(),
+                        visualize_context.clone(),
                         ProgressChannel::new(tx),
                     ));
                     // Dropping this body (client walked away) cancels the
@@ -305,6 +320,9 @@ async fn chat_inner(state: AppState, turn: &TurnContext, req: Request) -> Respon
                     // captured id for the F07 shown ledger (the journal
                     // only rides the progress path).
                     conversation_id.as_deref(),
+                    // Generative presentation: ephemeral interaction-state
+                    // block (brief 2026-12-10 §7), captured + stripped above.
+                    visualize_context.as_deref(),
                     &span,
                 )
                 .await;
