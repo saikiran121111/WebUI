@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import type { Conversation } from "../lib/types";
 
 /**
  * Universal generative presentation (brief 2026-12-10). The reserved
@@ -264,6 +265,83 @@ test("a script-only visualize fence recovers to the fallback without mounting", 
   // The fallback note is short and readable; the script source is not shown.
   await expect(page.locator('[data-testid="generated-visual-fallback"]')).not.toContainText("document.title");
   await expect(page.locator('[data-testid="answer-body"]')).toContainText("Here you go:");
+});
+
+test("named form responses survive reopening and reach the next chat as data", async ({ page }) => {
+  let conversation: Conversation | undefined;
+  await page.route("**/api/conversations**", route => {
+    const req = route.request();
+    if (req.url().endsWith("/api/conversations")) {
+      if (req.method() === "POST") conversation = JSON.parse(req.postDataJSON().json);
+      return route.fulfill({ json: conversation ? [{ meta: conversation.meta }] : [] });
+    }
+    return route.fulfill({ json: req.method() === "GET" ? conversation : {} });
+  });
+  await mockStream(page, [
+    "~~~visualize",
+    '<form data-ruke="Compare algorithms">',
+    '<label><input type="radio" name="choice" value="linear" required>Linear</label>',
+    '<label><input type="radio" name="choice" value="binary">Binary</label>',
+    '<textarea name="code"></textarea><textarea name="reason"></textarea>',
+    '<label>Speed<input type="range" name="speed" min="0" max="10" value="3"></label>',
+    '<select name="units" multiple><option>ms</option><option>steps</option></select>',
+    '<input type="password" name="password"><input type="hidden" name="private" value="private">',
+    '<button>Submit to chat</button></form>',
+    "~~~",
+  ].join("\n"));
+  await page.goto("/");
+  await send(page, "Algorithm practice");
+  let frame = await visualFrame(page);
+  const code = 'if (i < n) {\n  return "</script>";\n}';
+  await frame.getByRole("button").click();
+  await expect(frame.getByLabel("Linear")).toBeFocused();
+  await frame.getByLabel("Binary").check();
+  await frame.locator("[name=code]").fill(code);
+  await frame.locator("[name=reason]").fill("It halves the search interval.");
+  await frame.locator("[name=password]").fill("excluded");
+  await frame.getByLabel("Speed").press("ArrowRight");
+  await frame.locator("select").selectOption(["ms", "steps"]);
+  await expect.poll(() => conversation?.messages.length).toBe(2);
+  expect(conversation!.messages[1].vizState).toBeUndefined();
+  await frame.getByRole("button").press("Enter");
+  await expect.poll(() => conversation?.messages[1].vizState).toBeDefined();
+  await page.reload();
+  await page.getByText("Algorithm practice", { exact: true }).first().click();
+  frame = await visualFrame(page);
+  await expect(frame.getByLabel("Binary")).toBeChecked();
+  await expect(frame.locator("[name=code]")).toHaveValue(code);
+  await expect(frame.locator("[name=password]")).toHaveValue("");
+  await expect(frame.getByLabel("Speed")).toHaveValue("4");
+  await expect(frame.locator("select")).toHaveValues(["ms", "steps"]);
+  expect(await frame.evaluate(() => (window as any).ruke.getStatus())).toBe("submitted");
+  await expect(page.getByText("Submitted to this conversation")).toBeVisible();
+  const result = page.waitForRequest("**/api/chat");
+  await send(page, "Explain my choice");
+  expect((await result).postDataJSON().visualize_context).toEqual([{
+    id: expect.stringMatching(/^viz_/), kind: "submitted",
+    data: { task: "Compare algorithms", fields: {
+      choice: ["binary"], code: [code], reason: ["It halves the search interval."],
+      speed: ["4"], units: ["ms", "steps"],
+    } },
+  }]);
+});
+
+test("a submit and immediate feedback request include the final state instead of the draft", async ({ page }) => {
+  await mockStream(page, [
+    "~~~visualize",
+    '<button onclick="ruke.saveState({rate:1})">Save draft</button>',
+    '<button onclick="ruke.submit({rate:3});ruke.sendMessage(\'Review my setting\')">Send for feedback</button>',
+    "~~~",
+  ].join("\n"));
+  await page.goto("/");
+  await send(page, "Choose a rate");
+  const frame = await visualFrame(page);
+  await frame.getByText("Save draft").click();
+  const request = page.waitForRequest("**/api/chat");
+  await frame.getByText("Send for feedback").click();
+  const payload = (await request).postDataJSON();
+  expect(payload.visualize_context).toEqual([{ id: expect.any(String), kind: "submitted", data: { rate: 3 } }]);
+  expect(payload.messages.at(-1).content).toContain("Review my setting");
 });
 
 test("saveState during interaction does NOT reload the iframe", async ({ page }) => {

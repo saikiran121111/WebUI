@@ -250,6 +250,9 @@ describe("fitStateData", () => {
     circular.self = circular;
     expect(fitStateData(circular)).toBeNull();
   });
+  it("counts multibyte editor input in UTF-8 bytes", () => {
+    expect(fitStateData("界".repeat(3000))).toMatchObject({ truncated: true });
+  });
 });
 
 /* ── Compact model context ────────────────────────────────────────────── */
@@ -287,6 +290,16 @@ describe("buildVisualizeContext", () => {
                   assistantMsg({ new: { kind: "submitted", data: 2, updatedAt: 2 } })];
     const ctx = buildVisualizeContext(msgs);
     expect(ctx[0].id).toBe("new");
+  });
+
+  it("keeps a recently edited older exercise when later messages fill the context", () => {
+    const messages = [
+      assistantMsg({ exercise: { kind: "submitted", data: { code: "return 42" }, updatedAt: 30 } }),
+      assistantMsg({ chart: { kind: "saved", data: { rate: 2 }, updatedAt: 20 } }),
+    ];
+    expect(buildVisualizeContext(messages, 1)).toEqual([
+      { id: "exercise", kind: "submitted", data: { code: "return 42" } },
+    ]);
   });
 });
 

@@ -1069,15 +1069,16 @@ export function useChat({
     }, 0);
   }, [send, releaseCompactOwnership]);
 
-  // Generative presentation (brief 2026-12-10 §7): persist one interaction
-  // state onto its message. messagesRef syncs on the next render; the persist
-  // effect in page.tsx writes the conversation once the turn has settled.
+  // submit() and sendMessage() can arrive before React commits a render.
+  // Make the same update visible to that send and to the persistence effect.
   const updateVisualizeState = useCallback((messageId: string, vizId: string, entry: VizStateEntry) => {
-    setMessages(prev => prev.map(m =>
+    const apply = (prev: Message[]) => prev.map(m =>
       m.id === messageId
         ? { ...m, vizState: { ...(m.vizState ?? {}), [vizId]: entry } }
         : m,
-    ));
+    );
+    messagesRef.current = apply(messagesRef.current);
+    setMessages(apply);
   }, []);
 
   return {

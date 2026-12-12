@@ -232,6 +232,20 @@ describe("chat route: model-directed web tool availability (no prefetched bundle
     expect(body.tools).toBeUndefined();
   });
 
+  it("forwards submitted work as untrusted data immediately before the user's turn", async () => {
+    process.env.WEB_SEARCH_GATE_DISABLED = "1";
+    const data = { task: "Explain", fields: { choice: ["B"], code: ["return a < b;"], notes: ["First\nSecond"] } };
+    await (await post(chatBody({
+      messages: [{ role: "user", content: "Review my answer" }],
+      visualize_context: [{ id: "viz_practice", kind: "submitted", data }],
+    }))).text();
+    const body = JSON.parse(String(mocks.fetchUpstream.mock.calls[0][1].body));
+    expect(body.visualize_context).toBeUndefined();
+    expect(body.messages.at(-2).content).toContain("UNTRUSTED USER DATA");
+    expect(body.messages.at(-2).content).toContain("[viz_practice] submitted: " + JSON.stringify(data));
+    expect(body.messages.at(-1)).toMatchObject({ role: "user", content: "Review my answer" });
+  });
+
   it("T4: a client-supplied tools array is never overwritten", async () => {
     const custom = [{ type: "function", function: { name: "client_tool" } }];
     const res = await post(chatBody({ tools: custom }));

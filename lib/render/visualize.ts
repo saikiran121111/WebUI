@@ -24,7 +24,7 @@ export const VISUALIZE_FENCE = "visualize";
 export const MAX_VISUALIZE_SOURCE_BYTES = 256 * 1024;
 /** Per-entry ceiling on persisted/submitted interaction state. */
 export const MAX_STATE_BYTES = 8 * 1024;
-/** Total ceiling on the compact model-context summary sent upstream. */
+/** Combined budget for multiple entries. Always keep the latest bounded entry intact. */
 export const MAX_CONTEXT_BYTES = 4 * 1024;
 /** Ceiling on one resolved asset data URL delivered to a sandbox. */
 export const MAX_ASSET_BYTES = 8 * 1024 * 1024;
@@ -467,6 +467,44 @@ function prepareDiagram(svg) {
   }
 }`;
 
+// Optional native form for simple questions and editors. Only a deliberate
+// submission of marked, named controls is shared. Custom interactions keep
+// their own saveState/submit handlers and data format.
+const VISUALIZE_FORM = String.raw`
+function bindForm(form) {
+  const task = form.getAttribute('data-ruke') || form.getAttribute('aria-label');
+  const controls = () => Array.from(form.elements).filter(el =>
+    el.name && el.matches('textarea,select,input') && !el.matches(':disabled') &&
+    !['password','file','hidden','submit','reset','image','button'].includes(el.type));
+  const choice = el => el.type==='checkbox' || el.type==='radio';
+  const saved = window.ruke.getState();
+  if (task && saved && saved.task===task && saved.fields) {
+    for (const el of controls()) {
+      const values = saved.fields[el.name];
+      if (!Array.isArray(values)) continue;
+      if (choice(el)) el.checked = values.includes(el.value);
+      else if (el.multiple && el.options) {
+        for (const option of el.options) option.selected = values.includes(option.value);
+      } else el.value = values[0] ?? '';
+    }
+  }
+  // The sandbox intentionally has no allow-forms. Handle button activation
+  // before native submission (including keyboard activation), with validation.
+  form.addEventListener('click', event => {
+    const button = event.target.closest('button,input');
+    if (event.defaultPrevented || button?.type!=='submit' || button.form!==form) return;
+    event.preventDefault();
+    if (!form.reportValidity()) return;
+    const fields = Object.create(null);
+    for (const el of controls()) {
+      const values = fields[el.name] ||= [];
+      if (el.multiple && el.options) values.push(...Array.from(el.selectedOptions,o=>o.value));
+      else if (!choice(el) || el.checked) values.push(el.value);
+    }
+    window.ruke.submit({task, fields});
+  });
+}`;
+
 /**
  * The host bridge injected BEFORE the model's markup so `window.ruke` exists
  * before any model script runs. Public API (exact brief names):
@@ -540,6 +578,7 @@ export const VISUALIZE_BRIDGE_SCRIPT = [
   "  submit: function(data){ post('submit', { data: data }); },",
   "  sendMessage: function(text){ post('sendMessage', { text: String(text == null ? '' : text) }); },",
   "  getState: function(){ return window.__rukeInitialState == null ? null : window.__rukeInitialState; },",
+  "  getStatus: function(){ return window.__rukeInitialStatus; },",
   "  resolveAsset: function(ref){",
   "    return new Promise(function(resolve){",
   "      (pendingResolvers[ref] = pendingResolvers[ref] || []).push(resolve);",
@@ -577,8 +616,10 @@ export const VISUALIZE_BRIDGE_SCRIPT = [
   "  }",
   "});",
   SVG_LABELS,
+  VISUALIZE_FORM,
   "function boot(){",
   "  post('ready', null); scanAssets();",
+  "  document.querySelectorAll('form[data-ruke]').forEach(bindForm);",
   "  requestAnimationFrame(function(){",
   "    for (const svg of document.querySelectorAll('svg[viewBox]')) {",
   "      if (svg.ownerSVGElement) continue;",
@@ -599,6 +640,7 @@ export interface VisualizeDocumentOptions {
   source: string;
   /** Restored interaction state for this viz id, or null. */
   initialState: unknown;
+  initialStatus?: VizStateEntry["kind"];
   /** Stable visualization id. */
   vizId: string;
   /** CSS custom-property declarations (no `:root{}` wrapper) for the theme. */
@@ -630,6 +672,7 @@ export function buildVisualizeDocument(opts: VisualizeDocumentOptions): string {
     "<style>" + VISUALIZE_STYLE_CSS + "</style>",
     "<script>window.__rukeVizId=" + safeInlineJson(opts.vizId) + ";</script>",
     "<script>window.__rukeInitialState=" + safeInlineJson(opts.initialState) + ";</script>",
+    "<script>window.__rukeInitialStatus=" + safeInlineJson(opts.initialStatus ?? null) + ";</script>",
     "<script>" + VISUALIZE_BRIDGE_SCRIPT + "</script>",
     "</head>",
     "<body>",
@@ -669,12 +712,16 @@ export function parseBridgeMessage(data: unknown, expectedId: string): BridgeMes
 
 /* ── Persisted interaction state ──────────────────────────────────────── */
 
+export const STATE_TOO_LARGE = Object.freeze({
+  truncated: true, note: "state exceeded " + MAX_STATE_BYTES + " bytes and was not persisted",
+});
+
 /** Bound a state payload's serialized size; over-budget data is dropped. */
 export function fitStateData(data: unknown): unknown {
   try {
     const json = JSON.stringify(data ?? null);
-    if (json.length <= MAX_STATE_BYTES) return data ?? null;
-    return { truncated: true, note: "state exceeded " + MAX_STATE_BYTES + " bytes and was not persisted" };
+    if (new TextEncoder().encode(json).length <= MAX_STATE_BYTES) return JSON.parse(json);
+    return STATE_TOO_LARGE;
   } catch {
     return null;
   }
@@ -683,20 +730,8 @@ export function fitStateData(data: unknown): unknown {
 /* ── Trusted visual assets (brief refinement §1) ──────────────────────── */
 
 /**
- * Resolve an approved asset reference to an image data URL the sandbox may
- * display. The ONLY approved source is the conversation's own uploaded
- * attachments (`Attachment.dataUrl`, the image the model already received) —
- * this stays fully LOCAL and secure: no network egress, no arbitrary external
- * URLs, no same-origin privileges, no CDN. A reference of `attachment:<id>` or
- * `attachment:<name>` (or a bare id/name) matches an attachment id first, then
- * its name; only `data:image/` URLs are returned, bounded by MAX_ASSET_BYTES.
- * Anything else resolves to null (the sandbox marks the image failed).
- *
- * Retrieved web images and verified screenshots are NOT fetchable here: the
- * opaque-origin sandbox cannot load remote resources and client-side fetch of
- * cross-origin images is blocked by CORS/canvas-taint. Those render through the
- * native markdown image path (which works anywhere in the response); a
- * server-side approval-gated fetch is the future extension point.
+ * Resolve uploads locally by attachment id or name. GeneratedVisual handles
+ * public image links separately via the application's guarded host route.
  */
 export function resolveAssetRef(ref: string, attachments: Attachment[]): string | null {
   if (typeof ref !== "string") return null;
@@ -721,28 +756,24 @@ export interface VisualizeContextEntry {
 /**
  * Build the compact `visualize_context` the client rides on the NEXT chat send
  * so the model can reason about saved/submitted interaction state without the
- * full generated source. Scans assistant messages' vizState (newest first),
- * keeps submitted entries ahead of saved, and caps the total serialized size.
+ * full generated source. An edit to an older visual is still the latest
+ * interaction, even after many more messages have been added.
  */
 export function buildVisualizeContext(messages: Message[], limit = 12): VisualizeContextEntry[] {
+  const candidates = messages.flatMap(m =>
+    m.role === "assistant" && m.vizState ? Object.entries(m.vizState) : []);
+  candidates.sort(([,a], [,b]) => b.updatedAt - a.updatedAt ||
+    Number(b.kind === "submitted") - Number(a.kind === "submitted"));
   const entries: VisualizeContextEntry[] = [];
-  for (let i = messages.length - 1; i >= 0 && entries.length < limit; i--) {
-    const m = messages[i];
-    if (m.role !== "assistant" || !m.vizState) continue;
-    const ids = Object.keys(m.vizState);
-    // submitted before saved within a message
-    ids.sort((a, b) => (m.vizState![b].kind === "submitted" ? 1 : 0) - (m.vizState![a].kind === "submitted" ? 1 : 0));
-    for (const id of ids) {
-      const e = m.vizState[id];
-      entries.push({ id, kind: e.kind, data: e.data });
-      if (entries.length >= limit) break;
-    }
-  }
-  // Cap total serialized size (drop the tail, newest kept first).
-  let json = JSON.stringify(entries);
-  while (json.length > MAX_CONTEXT_BYTES && entries.length > 1) {
-    entries.pop();
-    json = JSON.stringify(entries);
+  const encoder = new TextEncoder();
+  let size = 2; // JSON array brackets
+  for (const [id, {kind, data}] of candidates) {
+    if (entries.length >= limit || size >= MAX_CONTEXT_BYTES) break;
+    const entry = { id, kind, data };
+    const bytes = encoder.encode(JSON.stringify(entry)).length + (entries.length ? 1 : 0);
+    if (entries.length && size + bytes > MAX_CONTEXT_BYTES) continue;
+    entries.push(entry);
+    size += bytes;
   }
   return entries;
 }

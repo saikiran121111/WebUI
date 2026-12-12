@@ -18,6 +18,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   MAX_VISUALIZE_SOURCE_BYTES,
   MAX_STATE_BYTES,
+  STATE_TOO_LARGE,
   buildVisualizeDocument,
   deriveVisualizeId,
   fitStateData,
@@ -143,15 +144,18 @@ export default memo(function GeneratedVisual({
   // ruke.saveState() → new srcdoc → the iframe RELOADS mid-drag, snapping
   // sliders back to HTML defaults and losing focus/pointer capture — the
   // "controls appear but do not update anything" report.
-  const [initialState] = useState(() => vizState?.[vizId]?.data ?? null);
+  const [initial] = useState(() => vizState?.[vizId]);
+  const [stateError, setStateError] = useState("");
 
   // srcdoc depends on source + id + frozen restored state ONLY — never the
   // live theme, so a theme change posts an update instead of remounting
   // (interaction state survives theme switches and unrelated re-renders).
   const srcdoc = useMemo(() => {
     if (invalid) return "";
-    return buildVisualizeDocument({ source, initialState, vizId, themeVars: readThemeVars() });
-  }, [invalid, source, initialState, vizId]);
+    return buildVisualizeDocument({
+      source, initialState: initial?.data ?? null, initialStatus: initial?.kind, vizId, themeVars: readThemeVars(),
+    });
+  }, [invalid, source, initial, vizId]);
 
   // ── Inbound bridge: bind to THIS iframe + the stable viz id ──────────
   useEffect(() => {
@@ -174,9 +178,15 @@ export default memo(function GeneratedVisual({
         case "saveState":
         case "submit": {
           const data = (msg.payload as { data?: unknown } | null)?.data ?? null;
+          const fitted = fitStateData(data);
+          if ((data != null && fitted == null) || fitted === STATE_TOO_LARGE) {
+            setStateError("This update wasn't shared. Use plain data under " + MAX_STATE_BYTES / 1024 + " KB or paste the full answer into chat.");
+            break;
+          }
+          setStateError("");
           onVizState?.(vizId, {
             kind: msg.type === "submit" ? "submitted" : "saved",
-            data: fitStateData(data),
+            data: fitted,
             updatedAt: Date.now(),
           });
           break;
@@ -307,6 +317,9 @@ export default memo(function GeneratedVisual({
           colorScheme: hostColorScheme(),
         }}
       />
+      {stateError ? <div role="alert" className="gen-visual-fallback-note">{stateError}</div> :
+        vizState?.[vizId]?.kind === "submitted" &&
+          <div role="status" className="gen-visual-fallback-note">Submitted to this conversation</div>}
     </div>
   );
 });

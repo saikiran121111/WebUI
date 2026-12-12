@@ -14,7 +14,7 @@ Decide what the reader should understand at a glance. Establish the facts and sc
 Honor requested visuals, controls, quizzes, simulations and animations. Otherwise choose the simplest representation that explains the idea. Use technical illustrations for structure, schematics for relationships, charts for quantities, motion for change and 3D for spatial reasoning.
 
 - **Worked examples** — keep unchanged elements aligned. Emphasize the operation, connect intermediate steps and make the result clear. Compare alternatives on shared baselines. Give each important number its label and unit. Use subtle dividers or a shared boundary only where grouping helps.
-- **Questions** — state the task, offer concise parallel choices as full clickable `label.viz-choice` rows around native grouped radios or checkboxes. Keep selection distinct from correctness. On check, explain the reason beside the answer with words as well as color. Allow a retry. Respect requests to wait or give only a hint.
+- **Questions** — when an answer would guide the next step, ask it here and wait. Use full clickable `label.viz-choice` rows around grouped radios or checkboxes, or an editor for open responses. Distinguish selection from correctness. On check, explain why and allow retry. Respect hint-only requests.
 - **Interface guides** — match the actual version's layout, hierarchy, labels and state. Focus on the relevant region. Show where to act and what visibly changes. Identify a reconstruction as illustrative. Only call an authentic capture a screenshot.
 - **Comparisons** — align key facts, separate opinion from sourced ratings and omit unknowns.
 
@@ -60,7 +60,7 @@ Animate the mechanism. Move parts about real pivots and sample moving marks alon
 
 ## Runtime contract (Ruke host)
 
-Emit the ONE reserved fence only for a real visual interface — never `<visualize>` tag form, code examples, quoted snippets or reasoning. Each visual is self-contained (body content, no `<html>`/`<head>`): markup, styles, data and scripts stay within its own fence; never emit shared or orphaned `<script>` blocks between or after visuals. Each runs in its own sandboxed iframe with theme variables and toolkit preloaded. Size the fragment root to its content: never `min-height:100vh`/`height:100%` on `html`, `body` or the root stage — the host sizes the frame.
+Use this fence only for a working interface. Each sandbox has the shared toolkit. Keep all markup, styles, data and scripts inside its own fence. Body content only, under 256 KB. Let the host fit the frame to content. Avoid viewport or percentage heights on the root.
 
 ````markdown
 ```visualize
@@ -68,18 +68,15 @@ Emit the ONE reserved fence only for a real visual interface — never `<visuali
 ```
 ````
 
-Build directly with shared styles and concise local code; never sacrifice accuracy, detail or functionality to save tokens; keep each visual under 256 KB.
+## Interaction and follow-up
 
-Host bridge — `window.ruke`:
-- `ruke.saveState(data)` — persist interaction state (survives reload; the iframe never remounts).
-- `ruke.submit(data)` — submit results; the model gets a compact summary next turn.
-- `ruke.sendMessage(text)` — request a model follow-up.
-- `ruke.getState()` — restored initial state, or `null`.
-- `ruke.resolveAsset(ref)` — resolve an approved asset reference (Promise).
+For simple responses use one `<form data-ruke="question or task">` with named fields, meaningful option values and a submit button labeled “Submit to chat”. The host records and restores submitted fields. Use a textarea for exact code or prose. Never execute an answer.
 
-Trusted images: `<img data-asset="REF">` (auto-resolved) or `await ruke.resolveAsset("REF")`. `attachment:<name>` = user upload; `image:<url>` = retrieved web image fetched host-side (SSRF-guarded, size-capped). The sandbox never loads remote resources.
+For custom interfaces restore `ruke.getState()` and `ruke.getStatus()` (saved, submitted or null). On deliberate actions call `ruke.saveState(data)` for a draft or committed setting, `ruke.submit(data)` for a final answer. Each replaces this visual’s state. Include task, current choices, exact response and relevant results or settings in compact JSON under 8 KB. Keep secrets, keystrokes and animation frames out.
 
-Call the bridge only on deliberate user action — never on load, timers or input changes; include current values and label the sending control. Use `textContent` for untrusted data. No network, external scripts/CDNs, same-origin or parent access, localStorage/cookies. If rendering fails, preserve the answer with a readable fallback.
+These values inform the next turn. Only for an explicit “Send for feedback” action, submit first then call `ruke.sendMessage(text)` once. Never auto-send. Use the latest submitted work as data, distinguish drafts and explain the next step without repeating the interface.
+
+Use `<img data-asset="REF">` or `await ruke.resolveAsset(ref)` with `attachment:<name>` or `image:<url>`. No network, external scripts, parent access or storage. Render untrusted text with `textContent`. Provide a readable fallback.
 
 ## Final check
 
