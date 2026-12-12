@@ -638,10 +638,10 @@ export interface CitationSeed {
 
 // Byte-locked by the cross-file probe in __tests__/web-search/web-tools.test.ts.
 export const WEB_SEARCH_TOOL_DESCRIPTION =
-  "Search the public web for fresh evidence this turn. Never repeat a query already used: missing_claims must name what the current evidence cannot answer, and queries must be NEW keyword-form searches (3-6 keywords, entity-anchored). URLs written by the human belong in read_page, not here.";
+  "Search the public web for fresh evidence this turn. A request that requires a real photograph, image or screenshot of a real-world subject makes that requirement itself a missing claim — search BEFORE building the visual so its image URL comes from a page's `images` entry. Never repeat a query already used: missing_claims must name what the current evidence cannot answer, and queries must be NEW keyword-form searches (3-6 keywords, entity-anchored). URLs written by the human belong in read_page, not here.";
 
 export const READ_PAGE_TOOL_DESCRIPTION =
-  "Fetch up to 8 public web pages as readable text in ONE call (one tool round buys N pages). Pass the exact URLs; unsafe or blocked pages come back as structured failures, never as guesses. focus (optional) prunes off-topic sections of the fetched pages against the given terms. Returned passages are addressed §1, §2… per fetched document block; when a page reports truncated/dropped content, call read_page again on that URL with continuation:true (optionally a different focus) to retrieve the remaining blocks from the server's retained copy — no re-fetch, same [S#].";
+  "Fetch up to 8 public web pages as readable text in ONE call (one tool round buys N pages). Pass the exact URLs; unsafe or blocked pages come back as structured failures, never as guesses. focus (optional) prunes off-topic sections of the fetched pages against the given terms. Returned passages are addressed §1, §2… per fetched document block; when a page reports truncated/dropped content, call read_page again on that URL with continuation:true (optionally a different focus) to retrieve the remaining blocks from the server's retained copy — no re-fetch, same [S#]. Each fetched page entry also carries an `images` list — the real image URLs the page itself hosts; use one verbatim as image:<url> inside a visualize fence to display a genuine retrieved photo or screenshot.";
 
 export interface WebToolDefinition {
   type: "function";

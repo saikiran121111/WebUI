@@ -46,7 +46,9 @@
   --theme-text: #f0f0f1;
   --theme-text-soft: #e2e2e4;
   --theme-muted: #a0a0a5;
-  --theme-muted-2: #838388;
+  /* AA floor (brief 2026-12-11 §8): the faintest text tone must clear 4.5:1
+     against the medium structural fills (#242426) — #838388 computed ~4.1:1. */
+  --theme-muted-2: #8b8b90;
   --theme-border: #252526;
   --theme-border-strong: #39393b;
   --theme-switch: #dcdcdc;

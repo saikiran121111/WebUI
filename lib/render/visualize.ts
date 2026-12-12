@@ -75,6 +75,40 @@ export function cutOpenVisualizeFence(content: string): string {
   return off === null ? content : content.slice(0, off);
 }
 
+/**
+ * Tag-form fence law (F157): `visualize` is the ONLY reserved boundary, but a
+ * model may still emit the delimiters as `<visualize>` / `</visualize>` lines.
+ * CommonMark then renders the markup body as leaked prose, and any ` ``` `
+ * inside the body becomes a stray PLAIN TEXT code block. Rewrite standalone
+ * tag-form delimiters into the reserved fence — only OUTSIDE existing backtick/
+ * tilde fences (same simplified CommonMark scan as findOpenVisualizeFence), so
+ * fenced code examples are never rewritten.
+ */
+export function normalizeVisualizeTagFence(content: string): string {
+  const lines = content.split("\n");
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(lines[i]);
+    if (inFence) {
+      if (marker && marker[1][0] === fenceChar && marker[1].length >= fenceLen && /^\s*$/.test(marker[2])) {
+        inFence = false;
+      }
+      continue;
+    }
+    if (marker) {
+      inFence = true;
+      fenceChar = marker[1][0];
+      fenceLen = marker[1].length;
+      continue;
+    }
+    if (/^ {0,3}<visualize>\s*$/.test(lines[i])) lines[i] = "```visualize";
+    else if (/^ {0,3}<\/visualize>\s*$/.test(lines[i])) lines[i] = "```";
+  }
+  return lines.join("\n");
+}
+
 /* ── Stable visualization id ──────────────────────────────────────────── */
 
 /**
@@ -192,7 +226,10 @@ export const VISUALIZE_STYLE_CSS = [
   ":root{",
   "--viz-text:var(--theme-text,#e8e8e8);",
   "--viz-muted:var(--theme-muted,#a0a0a5);",
-  "--viz-faint:var(--theme-muted-2,#838388);",
+  // Contrast law (brief §8): the faintest caption/annotation tone must still
+  // clear WCAG AA (4.5:1) against the structural fills — the previous
+  // fallback computed ~4.1:1 on --viz-structure.
+  "--viz-faint:var(--theme-muted-2,#8b8b90);",
   "--viz-border:var(--theme-border,#252526);",
   "--viz-border-strong:var(--theme-border-strong,#39393b);",
   "--viz-surface:var(--theme-surface,#181818);",
@@ -201,9 +238,12 @@ export const VISUALIZE_STYLE_CSS = [
   "--viz-input:var(--theme-input,#171717);",
   "--viz-radius:8px;--viz-radius-lg:12px;",
   "--viz-pad:14px;",
-  /* restrained semantic accents — readable on Ruke's dark surface */
-  "--viz-blue:#6f9fd8;--viz-green:#7fae8c;--viz-amber:#d3a35c;",
-  "--viz-red:#d3807e;--viz-purple:#9d8ed6;--viz-slate:#8b96a8;",
+  /* restrained semantic accents (F157 visual-direction law) — muted
+     mid-luminance family, every hue clearing WCAG AA on the structural fills
+     (#242426: 5.0–6.5:1); solid eye-comforting tones, never neon, electric or
+     oversaturated; teal/olive complete the distinguishable semantic range */
+  "--viz-blue:#74a0c9;--viz-green:#82ab8b;--viz-teal:#6fa394;--viz-olive:#a3ab86;",
+  "--viz-amber:#cfa466;--viz-red:#cd837f;--viz-purple:#9c8ecb;--viz-slate:#8d97a5;",
   "--viz-accent:var(--theme-accent,#c9c9cc);",
   "--viz-accent-soft:var(--theme-accent-soft,#262628);",
   "--viz-active:var(--theme-active,#212121);",
@@ -222,24 +262,33 @@ export const VISUALIZE_STYLE_CSS = [
   /* layout helpers (wrap at phone widths; no forced cards) */
   ".viz-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;}",
   ".viz-col{display:flex;flex-direction:column;gap:10px;}",
-  // Related-element gaps stay in the 8-16px band; the 80px floor adapts the
-  // column count at narrow viewports without horizontal overflow.
-  ".viz-grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,80px),1fr));}",
+  // Related-element gaps stay in the 8-16px band; the 140px floor adapts the
+  // column count at narrow viewports without horizontal overflow. Tracks cap
+  // at max-content (F157 responsive law): a leftover item never stretches its
+  // track across the whole row.
+  ".viz-grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),max-content));justify-content:start;}",
   ".viz-section{margin:0 0 1rem;}",
-  /* controls */
-  ".viz-btn{font:inherit;padding:.42em .95em;border:1px solid var(--viz-border-strong);border-radius:var(--viz-radius);background:transparent;color:var(--viz-text);cursor:pointer;}",
-  ".viz-btn:hover{background:var(--viz-hover);}",
+  /* controls (F157 polish law): consistent sizing, quiet solid surfaces,
+     clear hover/focus/active states, no gradients, no glow */
+  ".viz-btn{font:inherit;font-weight:500;padding:.45em 1.05em;border:1px solid var(--viz-border-strong);border-radius:var(--viz-radius);background:var(--viz-surface-2);color:var(--viz-text);cursor:pointer;transition:background-color .12s ease,border-color .12s ease;}",
+  ".viz-btn:hover{background:var(--viz-hover);border-color:var(--viz-muted);}",
   ".viz-btn:focus-visible{outline:2px solid var(--viz-blue);outline-offset:2px;}",
-  ".viz-btn[disabled]{opacity:.5;cursor:default;}",
-  ".viz-input,.viz-select{font:inherit;padding:.36em .6em;border:1px solid var(--viz-border-strong);border-radius:var(--viz-radius);background:var(--viz-input);color:var(--viz-text);}",
-  ".viz-input:focus-visible,.viz-select:focus-visible{outline:2px solid var(--viz-blue);outline-offset:1px;}",
-  /* interaction states (visual-quality brief 2026-12-10) */
+  ".viz-btn[disabled]{opacity:.45;cursor:default;}",
+  ".viz-input,.viz-select{font:inherit;padding:.42em .65em;border:1px solid var(--viz-border-strong);border-radius:var(--viz-radius);background:var(--viz-input);color:var(--viz-text);transition:border-color .12s ease;}",
+  ".viz-input:hover,.viz-select:hover{border-color:var(--viz-muted);}",
+  ".viz-input:focus-visible,.viz-select:focus-visible{outline:2px solid var(--viz-blue);outline-offset:1px;border-color:var(--viz-blue);}",
+  /* interaction states (F157 visual-direction law): selected/primary states
+     read through a SUBTLE tonal step + stronger border + weight, never a
+     saturated or bright accent fill; the accent stays reserved for strokes,
+     focus and state emphasis */
   ".viz-btn:active{background:var(--viz-active);}",
-  ".viz-btn[aria-pressed=\"true\"]{border-color:var(--viz-accent);background:var(--viz-accent-soft);}",
-  ".viz-btn--primary{background:var(--viz-accent);border-color:var(--viz-accent);color:var(--theme-bg,#080808);}",
-  ".viz-btn--primary:hover{background:var(--viz-accent);filter:brightness(1.12);}",
+  ".viz-btn[aria-pressed=\"true\"]{background:var(--viz-accent-soft);border-color:var(--viz-muted);font-weight:600;}",
+  ".viz-btn--primary{background:var(--viz-structure-mid);border-color:var(--viz-muted);color:var(--viz-text);font-weight:600;}",
+  ".viz-btn--primary:hover{background:var(--viz-surface-2);border-color:var(--viz-text);}",
+  ".viz-btn--primary:active{background:var(--viz-active);}",
+  ".viz-select{appearance:none;padding-right:2em;background-image:url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238b8b90' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E\");background-repeat:no-repeat;background-position:right .6em center;}",
   ".viz-input[aria-invalid=\"true\"],.viz-select[aria-invalid=\"true\"]{border-color:var(--viz-red);}",
-  "input[type=\"range\"],input[type=\"checkbox\"],input[type=\"radio\"],input[type=\"color\"],progress,meter{accent-color:var(--viz-accent);}",
+  "input[type=\"range\"],input[type=\"checkbox\"],input[type=\"radio\"],input[type=\"color\"],progress,meter{accent-color:var(--viz-blue);cursor:pointer;}",
   /* data tables — clean native comparison styling */
   ".viz-table{width:100%;border-collapse:collapse;font-size:.9em;}",
   ".viz-table th{text-align:left;font-weight:600;color:var(--viz-muted);padding:.4em .6em;border-bottom:1px solid var(--viz-border-strong);}",
@@ -253,7 +302,7 @@ export const VISUALIZE_STYLE_CSS = [
   // electronic and process bodies on the dark surface.
   ".viz-node--dark{fill:var(--viz-structure-dark);}",
   ".viz-node--mid{fill:var(--viz-structure-mid);}",
-  ".viz-node--selected{fill:var(--viz-accent-soft);stroke:var(--viz-accent);stroke-width:2.5;}",
+  ".viz-node--selected{fill:var(--viz-structure-mid);stroke:var(--viz-accent);stroke-width:2;}",
   ".viz-fill-dark{fill:var(--viz-structure-dark);}",
   ".viz-fill-mid{fill:var(--viz-structure);}",
   ".viz-connector{fill:none;stroke:var(--viz-muted);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;}",
@@ -267,6 +316,7 @@ export const VISUALIZE_STYLE_CSS = [
   ".viz-error-text{fill:var(--viz-error);font-size:12px;}",
   /* color-encoding: hue signals category/state, not order */
   ".c-blue{--viz-c:var(--viz-blue);}.c-green{--viz-c:var(--viz-green);}",
+  ".c-teal{--viz-c:var(--viz-teal);}.c-olive{--viz-c:var(--viz-olive);}",
   ".c-amber{--viz-c:var(--viz-amber);}.c-red{--viz-c:var(--viz-red);}",
   ".c-purple{--viz-c:var(--viz-purple);}.c-slate{--viz-c:var(--viz-slate);}",
   ".c-neutral{--viz-c:var(--viz-muted);}",
@@ -299,7 +349,13 @@ export const VISUALIZE_BRIDGE_SCRIPT = [
   "  try { parent.postMessage({ __ruke: 'visualize', id: vizId, type: type, payload: payload || null }, '*'); } catch (e) {}",
   "}",
   "function measure(){",
-  "  var h = Math.ceil(Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0));",
+  // Shrink law (brief §5): documentElement.scrollHeight is FLOORED at the
+  // iframe's own viewport height, so once the host grows the iframe element,
+  // max(...) can never report a SMALLER content height — the measurement feeds
+  // back through the viewport and the visual can only grow. Measure the body
+  // alone: it reports its content box (+ its own padding), never the viewport.
+  "  var b = document.body;",
+  "  var h = b ? Math.ceil(b.scrollHeight) : 0;",
   "  if (h > 0 && h !== pendingHeight){ pendingHeight = h; post('resize', { height: h }); }",
   "}",
   "function scheduleMeasure(){",
@@ -363,7 +419,7 @@ export const VISUALIZE_BRIDGE_SCRIPT = [
   // Keep the renderer-owned outer-frame rule (edge padding + transparent
   // canvas) intact across live theme updates, not just the :root variables.
   "    el.textContent = ':root{' + d.vars + ';min-height:1px}' +",
-  "      'html,body{margin:0!important;padding:var(--viz-pad,14px 0s)!important;background:transparent!important;}';",
+  "      'html,body{margin:0!important;padding:var(--viz-pad,14px 0)!important;background:transparent!important;}';",
   "    scheduleMeasure();",
   "  } else if (d.action === 'visibility'){",
   "    window.dispatchEvent(new CustomEvent('ruke:visibility', { detail: { visible: !!d.visible } }));",
@@ -412,7 +468,7 @@ export function buildVisualizeDocument(opts: VisualizeDocumentOptions): string {
     // iframe element starts collapsed at 0px (padding stays inside the
     // measured scrollHeight).
     "<style id=\"ruke-theme\">:root{" + opts.themeVars + ";min-height:1px}" +
-    "html,body{margin:0!important;padding:var(--viz-pad,14px 0s)!important;background:transparent!important;}</style>",
+    "html,body{margin:0!important;padding:var(--viz-pad,14px 0)!important;background:transparent!important;}</style>",
     "<style>" + VISUALIZE_STYLE_CSS + "</style>",
     "<script>window.__rukeVizId=" + safeInlineJson(opts.vizId) + ";</script>",
     "<script>window.__rukeInitialState=" + safeInlineJson(opts.initialState) + ";</script>",

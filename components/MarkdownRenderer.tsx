@@ -16,7 +16,9 @@ import MarkdownTable from "./render/MarkdownTable";
 import FenceRouter from "./render/FenceRouter";
 import { looksLikeTree, looksLikeTreeStart } from "../lib/render/treeParse";
 import { containsMath } from "../lib/render/mathDetect";
-import { cutOpenVisualizeFence } from "../lib/render/visualize";
+import { loadMathBundle } from "../lib/render/mathLoader";
+import { cutOpenVisualizeFence, normalizeVisualizeTagFence } from "../lib/render/visualize";
+import { stripOrphanScriptRegions } from "../lib/render/prose-sanitize";
 import type { RendererMode } from "../lib/decision/types";
 import type { VizStateEntry } from "../lib/types";
 import { rehypeCitations } from "./render/citations";
@@ -85,18 +87,25 @@ export default memo(function MarkdownRenderer({
   resolveAsset,
 }: MarkdownRendererProps) {
   const [mathMod, setMathMod] = useState<MathModule | null>(null);
+  // Honesty law (F157): a math bundle that cannot load after one retry is
+  // SURFACED — raw `$…$` source stays readable, but the user is told the
+  // native math engine is unavailable. Never a silent broken fallback.
+  const [mathFailed, setMathFailed] = useState(false);
 
   useEffect(() => {
-    if (mathMod || !containsMath(content)) return;
+    if (mathMod || mathFailed || !containsMath(content)) return;
     let active = true;
-    import("../lib/render/math")
-      .then(mod => { if (active) setMathMod(mod); })
-      .catch(() => { /* math stays as plain text if the bundle fails */ });
+    loadMathBundle()
+      .then(mod => { if (active) { if (mod) setMathMod(mod as MathModule); else setMathFailed(true); } })
+      .catch(() => { if (active) setMathFailed(true); });
     return () => { active = false; };
-  }, [content, mathMod]);
+  }, [content, mathMod, mathFailed]);
 
   const plugins = useMemo(() => {
-    const base: unknown[] = [remarkGfm];
+    // Orphan-script law (§2): out-of-fence `<script>`/`<style>` REGIONS split
+    // by blank lines leak their body as prose — stripped structurally here.
+    // Fenced code (legitimate examples) and the sandbox are untouched.
+    const base: unknown[] = [remarkGfm, stripOrphanScriptRegions];
     const after: unknown[] = [];
     if (mathMod) {
       const math = mathMod.mathPlugins();
@@ -123,12 +132,20 @@ export default memo(function MarkdownRenderer({
   // DOM or mounts a sandbox. Any visualize fence that reaches FenceRouter is
   // therefore complete, and the sandbox mounts only on finished visual content.
   const source = useMemo(() => {
-    const cut = cutOpenVisualizeFence(content);
+    // Tag-form law (F157): `<visualize>`/`</visualize>` delimiter lines are
+    // normalized to the reserved fence BEFORE the streaming cut, so a tag-form
+    // visual still renders sandboxed instead of leaking its body as prose.
+    const cut = cutOpenVisualizeFence(normalizeVisualizeTagFence(content));
     return streaming ? stabilizeStreamingTables(cut) : cut;
   }, [content, streaming]);
 
   return (
     <RenderContext.Provider value={options}>
+      {mathFailed && (
+        <p className="math-load-note" role="status" data-testid="math-load-note">
+          Math formatting could not load — equations are shown as typed.
+        </p>
+      )}
       <ReactMarkdown
         remarkPlugins={plugins.remarkPlugins as never[]}
         rehypePlugins={plugins.rehypePlugins as never[] | undefined}

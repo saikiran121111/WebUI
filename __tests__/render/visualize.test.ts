@@ -8,6 +8,7 @@ import {
   MAX_ASSET_BYTES,
   findOpenVisualizeFence,
   cutOpenVisualizeFence,
+  normalizeVisualizeTagFence,
   deriveVisualizeId,
   isMalformedVisualSource,
   safeInlineJson,
@@ -71,6 +72,32 @@ describe("findOpenVisualizeFence / cutOpenVisualizeFence", () => {
   it("returns null for content with no fence", () => {
     expect(findOpenVisualizeFence("just prose, no fence")).toBeNull();
     expect(cutOpenVisualizeFence("just prose")).toBe("just prose");
+  });
+});
+
+/* ── Tag-form fence law (F157) ────────────────────────────────────────── */
+
+describe("normalizeVisualizeTagFence", () => {
+  it("rewrites standalone <visualize>/</visualize> delimiters into the reserved fence", () => {
+    const out = normalizeVisualizeTagFence("prose\n<visualize>\n<div>x</div>\n</visualize>\nmore");
+    expect(out).toBe("prose\n```visualize\n<div>x</div>\n```\nmore");
+    // The normalized form now passes the streaming-safe detector like any fence.
+    expect(findOpenVisualizeFence(normalizeVisualizeTagFence("text\n<visualize>\n<div>x</div>"))).not.toBeNull();
+  });
+
+  it("tolerates leading indentation and trailing whitespace on delimiter lines", () => {
+    expect(normalizeVisualizeTagFence("   <visualize>  \n<a/>\n  </visualize>\t")).toBe("```visualize\n<a/>\n```");
+  });
+
+  it("never rewrites tag lines inside an existing code fence (legitimate examples)", () => {
+    const src = "```html\n<visualize>\n<x/>\n</visualize>\n```";
+    expect(normalizeVisualizeTagFence(src)).toBe(src);
+    expect(normalizeVisualizeTagFence("~~~\n<visualize>\n~~~")).toBe("~~~\n<visualize>\n~~~");
+  });
+
+  it("leaves inline mid-line tags and normal prose untouched", () => {
+    expect(normalizeVisualizeTagFence("use <visualize> fences only")).toBe("use <visualize> fences only");
+    expect(normalizeVisualizeTagFence("<visualize> <div/>")).toBe("<visualize> <div/>");
   });
 });
 
@@ -170,8 +197,12 @@ describe("buildVisualizeDocument", () => {
     // the used color-scheme (from the host), 12-16px edge padding and
     // transparent canvas survive model style overrides (`!important`).
     expect(doc).toContain(
-      "html,body{margin:0!important;padding:var(--viz-pad,14px 0s)!important;background:transparent!important;}",
+      "html,body{margin:0!important;padding:var(--viz-pad,14px 0)!important;background:transparent!important;}",
     );
+    // `14px 0s` is an INVALID two-value padding shorthand (a length can never
+    // follow a time) — the whole declaration would drop, losing the owned
+    // edge padding. Guard the corrected `14px 0` fallback (brief §5).
+    expect(doc).not.toContain("14px 0s");
     expect(VISUALIZE_STYLE_CSS).toContain("--viz-pad:14px;");
   });
 });
@@ -365,5 +396,14 @@ describe("VISUALIZE_BRIDGE_SCRIPT", () => {
     expect(VISUALIZE_BRIDGE_SCRIPT).toContain("sendMessage");
     expect(VISUALIZE_BRIDGE_SCRIPT).toContain("resolveAsset");
     expect(VISUALIZE_BRIDGE_SCRIPT).toContain("data-asset");
+  });
+  it("measures body scrollHeight only (shrink law, brief §5)", () => {
+    // documentElement.scrollHeight is floored at the iframe VIEWPORT, so a
+    // max() over both can never shrink once the host grew the iframe element
+    // (measurement feeding back through the viewport). The bridge must read
+    // the body alone.
+    expect(VISUALIZE_BRIDGE_SCRIPT).toContain("var b = document.body;");
+    expect(VISUALIZE_BRIDGE_SCRIPT).toContain("Math.ceil(b.scrollHeight)");
+    expect(VISUALIZE_BRIDGE_SCRIPT).not.toContain("documentElement.scrollHeight");
   });
 });

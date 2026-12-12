@@ -175,3 +175,48 @@ byte-identical; `contracts:check` OK. Exclusive live batches (`QUALITY_RUN_TAG=b
 then `=after`, 12 ids, 4-id batches under the launcher): after ledger 10/12 visuals,
 f:0 everywhere, interaction steps ok:true on algorithm-animation/logistic-map/
 computing-timeline; open model-variance rows recorded in `testing/ISSUES.md` F155-variance.
+
+**F156 run evidence (2026-12-11, final presentation + context-integrity brief):**
+`tsc --noEmit` 0; targeted `__tests__/render/visualize.test.ts` 42/42 (shrink-law +
+padding guards + 9,000-unit skill cap) + `__tests__/render/prose-sanitize.test.ts` 8/8 +
+`__tests__/chat/payload-hygiene.test.ts` 3/3 = 53/53; full Vitest `2244 passed / 0 failed`
+(19 skipped); goldens re-recorded via the sanctioned TS seam
+`RUKE_GOLDEN_UPDATE=1 npx vitest run __tests__/rust-golden/` (56/56, skill body 8,960
+units) then clean rerun 56/56; `cargo test -p ruke-server` (tmp target dir) lib 212/0
+(incl. NEW `standing_block_carries_no_development_instruction_text`) + integration
+1+2+6+19+3+6 all 0 failed (first cold run showed an unreproduced 211/1 flake — 12+
+reruns green); `rustfmt --edition 21 --check` policy.rs clean; `contracts:check` OK.
+Exclusive live batch (`QUALITY_RUN_TAG=f156`, Playwright lives 2/3 spent — life 1
+consumed by the unified plugin-factory crash, fixed in one pass, life 2 = full batch):
+12/12 rows, visuals 10/11, f:0, pageErrors 0 on every row, steps ok on neural-net +
+logistic-map, img:0/0, avg 3,848 in / 4,983 out / 255 s. Open model-variance rows
+(blank-top `100vh` stages — new skill law shipped post-batch, not yet live-verified;
+raw-TeX on one dev-mode run; algorithm-animation v:0) recorded in `testing/ISSUES.md`
+F156-variance. NO commits.
+
+**F157 run evidence (2026-12-11/12, final visual quality + styling/leak/blending addenda, 8-defect brief):**
+`tsc --noEmit` 0; full Vitest `2250 passed / 0 failed` (19 skipped) incl. NEW
+`normalizeVisualizeTagFence` describe (+4) and `mathLoader.test.ts` (+2); goldens
+re-recorded via sanctioned seam `RUKE_GOLDEN_UPDATE=1 npx vitest run __tests__/rust-golden/`
+(56/56; skill body + tool-description bytes flow into fixtures; 30 files changed) then
+clean rerun 56/56 byte-stable; `cargo test -p ruke-server` (tmp target dir) lib 212/0 +
+integration 1+2+6 all 0 failed; `rustfmt --edition 2021 --check` web_loop.rs + policy.rs
+clean; `contracts:check` OK; TS⇄Rust guidance byte-parity probe
+`__tests__/web-search/web-tools.test.ts` 76/76 (NEW "photographs … REQUIRED" line in
+BOTH owners); skill body **8,973/9,000 UTF-16 units** (consolidated: geometry/viewBox/
+≥6px-blending/NaN+state-shape/image-chain/100vh/self-containment/tag-form laws,
+aesthetic laws merged into "Color and theme", no new section).
+Exclusive live acceptance `QUALITY_RUN_TAG=f157f` (initial invocation + two
+`--last-failed` append-safe batch continuations per the harness batching law):
+15/15 ids, visuals 12/14 visual-expected (excel-pivot + wifi-walkthrough v:0 model
+variance; ram-vs-storage v:0 expected), f:0 + pageErrors 0 on EVERY row (crash classes
+from images #11/#12 eliminated: NaN labels, `null.value`, `undefined.length`),
+no `<visualize>` tag-form leak (fraction-matrix-math v:2), screenshots
+`.data/quality-runs/quality-f157f-<id>[-visual|-interact].png` verify the styling addendum
+(transparent bg, no bright-fill selection, no stretched rows, restrained hues) and the
+label-blending law. Honest gaps: image adoption STILL `img:0/0` on every photo prompt
+across all six lives despite three strengthening passes (defect 3 end-to-end model
+adoption OPEN in `testing/ISSUES.md` F157-images); run history f157 15/15 (pre-styling),
+f157b OS-sleep abort (7/15, own orphan job drained), f157c harness hydration-race
+contamination (fixed with the `toHaveCount(0)` guard), f157d/f157e test-2 model-script
+crashes (laws added each pass), f157f green. NO commits.

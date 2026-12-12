@@ -132,6 +132,39 @@ mod tests {
     }
 
     #[test]
+    fn standing_block_carries_no_development_instruction_text() {
+        // Context-integrity law (brief 2026-12-11 §1): the runtime standing
+        // block must separate (1) development instructions from (2) runtime
+        // system instructions and (3) runtime presentation skills. Scan the
+        // ACTUAL outgoing block for development-brief vocabulary; a hit means
+        // dev text leaked into the model-visible prompt.
+        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."));
+        let block = build_standing_policy_block(root);
+        assert!(block.starts_with(RESPONSE_POLICY_HEADER));
+        assert!(block.contains("# Generative Presentation"));
+        for marker in [
+            "CORE RUNTIME GUIDANCE",
+            "BEGIN CORE",
+            "END CORE",
+            "Playwright",
+            ".cskills",
+            "dev-prompt",
+            "development prompt",
+            "ISSUES.md",
+            "STATE.md",
+            "AGENTS.md",
+            "graphify",
+            "cargo",
+            "vitest",
+        ] {
+            assert!(
+                !block.to_lowercase().contains(&marker.to_lowercase()),
+                "development marker {marker:?} leaked into the standing policy block"
+            );
+        }
+    }
+
+    #[test]
     fn policy_covers_both_reproduced_f01_symptoms() {
         // (a) a bare status question came back as a capability advertisement;
         // (b) the answer described work that was not actually happening.

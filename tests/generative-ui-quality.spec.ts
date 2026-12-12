@@ -168,6 +168,14 @@ for (const p of dataset.prompts) {
 
     const t0 = Date.now();
     await page.goto("/");
+    // F157 validity law: the persistent e2e profile restores the PREVIOUS run's
+    // latest conversation on "/", so a send without "New chat" measures a stale
+    // conversation's first visual. Every row starts on a guaranteed-fresh chat.
+    // f157c race law: the restore can land AFTER the click; the count(0) guard
+    // (same convention as search-gate/mhr specs) fails loudly instead of
+    // silently measuring the restored thread's first assistant message.
+    await page.getByTestId("sidebar-new-chat").click();
+    await expect(page.locator('[data-testid="assistant-message"]')).toHaveCount(0);
     await sendAndWait(page, p.prompt);
     await page.waitForTimeout(2000); // let the sandbox boot + report ready/size
 

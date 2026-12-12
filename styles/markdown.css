@@ -575,6 +575,12 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--theme-switch);
 }
 .md-hr { border: 0; border-top: 1px solid var(--theme-border); margin: 22px 0; }
 .md-image { max-width: 100%; height: auto; border-radius: 10px; }
+/* F157 honesty law: a failed lazy math chunk is surfaced, never silent. */
+.math-load-note {
+  margin: 0 0 12px;
+  font-size: 0.85em;
+  color: var(--theme-muted);
+}
 .md-footnotes { margin-top: 22px; padding-top: 12px; border-top: 1px solid var(--theme-border); font-size: 13px; color: var(--theme-muted); }
 .md-pre {
   margin: 16px 0;
