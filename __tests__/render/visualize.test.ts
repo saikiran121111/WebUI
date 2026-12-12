@@ -69,6 +69,13 @@ describe("findOpenVisualizeFence / cutOpenVisualizeFence", () => {
     expect(cutOpenVisualizeFence("````visualize\n<x/>")).toBe("");
   });
 
+  it("keeps incomplete CRLF visuals out of a streaming math response", () => {
+    const prefix = "$$\r\nx^2\r\n## Next\r\n";
+    const partial = prefix + "~~~visualize\r\n<div>x</div>\r\n<script>run()</script>\r\n~~";
+    expect(cutOpenVisualizeFence(partial)).toBe(prefix);
+    expect(cutOpenVisualizeFence(partial + "~\r\n")).toBe(partial + "~\r\n");
+  });
+
   it("returns null for content with no fence", () => {
     expect(findOpenVisualizeFence("just prose, no fence")).toBeNull();
     expect(cutOpenVisualizeFence("just prose")).toBe("just prose");
@@ -196,13 +203,10 @@ describe("buildVisualizeDocument", () => {
     // The host block sits AFTER the model's <body> markup in the cascade, so
     // the used color-scheme (from the host), 12-16px edge padding and
     // transparent canvas survive model style overrides (`!important`).
-    expect(doc).toContain(
-      "html,body{margin:0!important;padding:var(--viz-pad,14px 0)!important;background:transparent!important;}",
-    );
-    // `14px 0s` is an INVALID two-value padding shorthand (a length can never
-    // follow a time) — the whole declaration would drop, losing the owned
-    // edge padding. Guard the corrected `14px 0` fallback (brief §5).
-    expect(doc).not.toContain("14px 0s");
+    const frame = "html,body{margin:0!important;background:transparent!important;}" +
+      "html{padding:0!important;}body{padding:var(--viz-pad,14px)!important;}";
+    expect(doc).toContain(frame);
+    expect(VISUALIZE_BRIDGE_SCRIPT).toContain(frame);
     expect(VISUALIZE_STYLE_CSS).toContain("--viz-pad:14px;");
   });
 });

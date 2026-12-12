@@ -1,7 +1,7 @@
 /* ── Markdown tables ───────────────────────────────────────────────── */
 /* ── Markdown tables ──────────────────────────────────────────────────── */
 .md-table-wrap {
-  margin: 1.1em 0;
+  margin: var(--reading-gap) 0;
   border: 1px solid var(--border);
   border-radius: 10px;
   overflow-x: auto;
@@ -49,7 +49,7 @@ table.md-table {
   text-align: left;
   font-weight: 600;
   color: var(--muted);
-  padding: 0.55rem 0.85rem;
+  padding: var(--cell-pad) 0.85rem;
   border-bottom: 1px solid var(--border-strong);
   background: color-mix(in srgb, var(--theme-text) 3%, transparent);
   white-space: nowrap;
@@ -92,7 +92,7 @@ table.md-table.cols-nowrap td { white-space: nowrap; overflow: hidden; text-over
    clip-margin keeps the resize handle (right:-6px) visible and grabbable. */
 table.md-table.cols-resized th { overflow: clip; overflow-clip-margin: 8px; text-overflow: ellipsis; }
 .md-table td {
-  padding: 0.5rem 0.85rem;
+  padding: var(--cell-pad) 0.85rem;
   border-bottom: 1px solid var(--border);
   vertical-align: top;
   overflow-wrap: anywhere;
@@ -511,21 +511,22 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--theme-switch);
 }
 .msg-content > *:first-child { margin-top: 0; }
 .msg-content > *:last-child { margin-bottom: 0; }
-.msg-content p { margin: 0 0 14px; line-height: inherit; }
+.msg-content p { margin: 0 0 var(--reading-gap); line-height: inherit; }
 .msg-content p:last-child { margin-bottom: 0; }
 .msg-content h1, .msg-content h2, .msg-content h3, .msg-content h4,
 .msg-content h5, .msg-content h6 {
   font-weight: 650;
   line-height: 1.35;
   letter-spacing: -0.018em;
+  margin: var(--section-gap) 0 var(--cell-pad);
   color: var(--theme-text);
   overflow-wrap: break-word;
 }
-.msg-content h1 { font-size: calc(25px * var(--ui-scale, 1)); margin: 7px 0 15px; letter-spacing: -0.025em; }
-.msg-content h2 { font-size: calc(19px * var(--ui-scale, 1)); margin: 22px 0 10px; }
-.msg-content h3 { font-size: calc(16px * var(--ui-scale, 1)); margin: 20px 0 8px; }
-.msg-content h4 { font-size: var(--chat-text); margin: 16px 0 8px; }
-.msg-content h5, .msg-content h6 { font-size: 0.93em; margin: 14px 0 6px; }
+.msg-content h1 { font-size: calc(25px * var(--ui-scale, 1)); margin-bottom: var(--reading-gap); letter-spacing: -0.025em; }
+.msg-content h2 { font-size: calc(19px * var(--ui-scale, 1)); }
+.msg-content h3 { font-size: calc(16px * var(--ui-scale, 1)); }
+.msg-content h4 { font-size: var(--chat-text); }
+.msg-content h5, .msg-content h6 { font-size: 0.93em; }
 /* Inline code inside a heading scales with the heading, so a numbered
    heading like "5. `app/templates/base.html`" never shows an undersized chip. */
 .msg-content :is(h1, h2, h3, h4, h5, h6) code:not(pre code) {
@@ -537,15 +538,15 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--theme-switch);
 .msg-content strong { font-weight: 650; }
 /* Tailwind preflight strips list markers; restore real bullets/numbers so
    the model's choice of dots vs. numbers actually renders. */
-.msg-content ul, .msg-content ol { margin: 10px 0 18px; padding-inline-start: 1.5em; }
+.msg-content ul, .msg-content ol { margin: var(--cell-pad) 0 var(--reading-gap); padding-inline-start: 1.5em; }
 .msg-content ul { list-style: disc; }
 .msg-content ul ul { list-style: circle; }
 .msg-content ul ul ul { list-style: square; }
 .msg-content ol { list-style: decimal; }
 .msg-content ol ol { list-style: lower-alpha; }
 .msg-content ol ol ol { list-style: lower-roman; }
-.msg-content li { margin: 4px 0; padding-inline-start: 3px; }
-.msg-content li > p { margin: 5px 0; }
+.msg-content li { margin: var(--item-gap) 0; padding-inline-start: 3px; }
+.msg-content li > p { margin: var(--item-gap) 0; }
 .msg-content li::marker { color: var(--theme-muted-2); font-variant-numeric: tabular-nums; }
 .msg-content ul.contains-task-list, .msg-content ol.contains-task-list { padding-left: 0.35em; list-style: none; }
 .msg-content li input[type="checkbox"] { margin-right: 0.45em; }
@@ -684,8 +685,21 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--theme-switch);
 
 /* ── KaTeX math ──────────────────────────────────────────────────── */
 /* ── KaTeX math ───────────────────────────────────────────────────────── */
-.katex { font-size: 1.05em; }
-.katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.25rem 0; }
+/* KaTeX's own base and strut boxes expand the surrounding line. Leave
+   their font metrics, baseline and vertical lists entirely to KaTeX. */
+.msg-content .katex { letter-spacing: normal; overflow-wrap: normal; }
+/* Undo Preflight's universal border-box below KaTeX's own specificity. */
+:where(.katex) span { box-sizing: revert; }
+.msg-content .katex-display {
+  margin: var(--reading-gap) 0;
+  overflow-x: auto;
+  /* Vertical lists can report a couple of extra scroll pixels beyond the
+     struts. Keep display math auto-height and scroll only on the wide axis. */
+  overflow-y: hidden;
+  padding-block: 0.25em;
+}
+.msg-content .katex-display > .katex { min-width: max-content; }
+.msg-content .katex-error { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* ── Interactive chart controls (switcher / legend / sliders) ─────── */
 /* ── Interactive chart controls (switcher / legend / sliders / explainer) ─ */

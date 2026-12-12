@@ -48,6 +48,102 @@ async function visualFrame(page: Page) {
   return frame!;
 }
 
+test.beforeEach(async ({ page }) => {
+  // Keep mocked turns out of local history and start with an empty thread.
+  await page.route("**/api/conversations**", route =>
+    route.fulfill({ json: route.request().method() === "GET" ? [] : { ok: true } }));
+});
+
+test("math metrics and SVG paint survive density changes and an incomplete display", async ({ page }) => {
+  await mockStream(page, [
+    "Within prose $\\dfrac{1}{1+\\frac{x_i^2}{\\sqrt{y}}}$ continues here.",
+    "", "$$", "\\begin{pmatrix}1&2\\\\3&4\\end{pmatrix}$$",
+    "", "$$", "\\sqrt{x", "## Next", "", "Still readable.",
+    "~~~visualize",
+    '<svg viewBox="0 0 240 60"><marker id="tip"><path d="M0 0L3 1L0 2Z"/></marker>',
+    '<text x="5" y="25">Start</text><line x1="60" y1="20" x2="150" y2="20" marker-end="url(#tip)"/>',
+    '<circle cx="180" cy="20" r="12" fill="black" stroke="var(--viz-line)"/></svg>',
+    "~~~",
+  ].join("\n"));
+  await page.goto("/");
+  await send(page, "Check the layout");
+  const body = page.getByTestId("answer-body");
+  await expect(body.locator(".katex-display .mtable")).toHaveCount(1);
+  await expect(body.locator("h2")).toHaveText("Next");
+  await expect(body.locator(".katex .strut").first()).toHaveCSS("display", "inline-block");
+  await expect(body.locator(".frac-line").first()).toHaveCSS("box-sizing", "content-box");
+  const frame = await visualFrame(page);
+  await expect(frame.locator("text")).toHaveCSS("fill", await frame.locator("body").evaluate(el => getComputedStyle(el).color));
+  await expect(frame.locator("marker path")).not.toHaveCSS("fill", "rgb(0, 0, 0)");
+  await expect(frame.locator("line")).not.toHaveCSS("stroke", "none");
+  await expect(frame.locator("circle")).toHaveCSS("fill", "rgb(0, 0, 0)");
+
+  await page.evaluate(() => document.fonts.ready);
+  const heights = [];
+  const metrics = [];
+  for (const density of ["compact", "comfortable", "airy"]) {
+    await page.evaluate(d => { document.documentElement.dataset.density = d; }, density);
+    heights.push(await body.evaluate(el => el.getBoundingClientRect().height));
+    // Layout heights are stable even when fractional viewport coordinates
+    // round differently as the surrounding paragraph moves.
+    metrics.push(await body.locator(".katex .base, iframe").evaluateAll(nodes =>
+      nodes.map(el => getComputedStyle(el).height)));
+  }
+  expect(heights[0]).toBeLessThan(heights[1]);
+  expect(heights[1]).toBeLessThan(heights[2]);
+  expect(metrics[0]).toEqual(metrics[1]);
+  expect(metrics[1]).toEqual(metrics[2]);
+});
+
+test("diagram repair preserves intentional contrast and fits overflowing vertical text", async ({ page }) => {
+  await mockStream(page, [
+    "~~~visualize",
+    '<svg viewBox="0 0 420 210" style="width:100%">',
+    '<rect id="strip" x="15" y="10" width="46" height="160" fill="#f8f9fa"/>',
+    '<text id="name" transform="translate(38 155) rotate(-90)" text-anchor="middle">Return channel</text>',
+    '<circle id="paper" cx="160" cy="80" r="60" fill="white"/>',
+    '<text x="160" y="85" text-anchor="middle" fill="black">Print</text>',
+    '<circle id="inset" cx="320" cy="80" r="60" fill="white"/>',
+    '<text x="320" y="85" text-anchor="middle" fill="var(--missing)">Detail</text>',
+    '<path d="M160 160H320" stroke="var(--undefined-line)"/>',
+    '</svg>', "~~~",
+  ].join("\n"));
+  await page.goto("/");
+  await send(page, "Check the diagram");
+  const frame = await visualFrame(page);
+  await expect(frame.locator("#strip")).not.toHaveCSS("fill", "rgb(248, 249, 250)");
+  await expect(frame.locator("#paper")).toHaveCSS("fill", "rgb(255, 255, 255)");
+  await expect(frame.locator("#inset")).not.toHaveCSS("fill", "rgb(255, 255, 255)");
+  await expect(frame.locator("path")).not.toHaveCSS("stroke", "none");
+  const strip = await frame.locator("#strip").boundingBox();
+  const label = await frame.locator("#name").boundingBox();
+  expect(label!.y).toBeGreaterThan(strip!.y);
+  expect(label!.y + label!.height).toBeLessThan(strip!.y + strip!.height);
+});
+
+test("ordinary and explicit image URLs share the host loader without iframe networking", async ({ page }) => {
+  const url = "https://images.example.org/preview";
+  const requests: string[] = [];
+  let direct = 0;
+  await page.route(url, route => { direct++; return route.abort(); });
+  await page.route("**/api/visual-asset", route => {
+    requests.push(route.request().postDataJSON().url);
+    return route.fulfill({ json: { dataUrl: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" } });
+  });
+  await mockStream(page, [
+    "~~~visualize",
+    `<div class="viz-gallery"><img src="${url}" alt="A"><img data-asset="image:${url}" alt="B"></div>`,
+    "~~~",
+  ].join("\n"));
+  await page.goto("/");
+  await send(page, "Render the images");
+  const frame = await visualFrame(page);
+  await expect.poll(() => frame.locator("img").evaluateAll(images =>
+    images.map(image => (image as HTMLImageElement).naturalWidth))).toEqual([1, 1]);
+  expect(requests).toEqual([url]);
+  expect(direct).toBe(0);
+});
+
 test("visualize fence renders a sandboxed interactive visual", async ({ page }) => {
   const visual = [
     '<div id="probe" class="viz-node-label">interactive visual</div>',

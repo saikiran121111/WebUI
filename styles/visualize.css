@@ -4,7 +4,7 @@
  * generated content reads as part of the answer, not a widget panel. */
 
 .gen-visual {
-  margin: 0.75rem 0;
+  margin: var(--reading-gap) 0;
   width: 100%;
 }
 
@@ -20,7 +20,7 @@
 }
 
 .gen-visual-fallback {
-  margin: 0.75rem 0;
+  margin: var(--reading-gap) 0;
   border: 1px solid var(--theme-border, #333);
   border-radius: 8px;
   padding: 0.75rem 1rem;

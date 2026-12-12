@@ -52,7 +52,7 @@ export function findOpenVisualizeFence(content: string): number | null {
   let openIsVisualize = false;
   let openOffset = 0;
   for (const line of lines) {
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)\r?$/.exec(line);
     if (inFence) {
       if (marker && marker[1][0] === fenceChar && marker[1].length >= fenceLen && /^\s*$/.test(marker[2])) {
         inFence = false;
@@ -90,7 +90,7 @@ export function normalizeVisualizeTagFence(content: string): string {
   let fenceChar = "";
   let fenceLen = 0;
   for (let i = 0; i < lines.length; i++) {
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(lines[i]);
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)\r?$/.exec(lines[i]);
     if (inFence) {
       if (marker && marker[1][0] === fenceChar && marker[1].length >= fenceLen && /^\s*$/.test(marker[2])) {
         inFence = false;
@@ -187,20 +187,24 @@ export const VISUALIZE_CSP = [
   "manifest-src 'none'",
 ].join("; ");
 
-/**
- * Minimal native-matching base: transparent surface, host typography, and
- * native element defaults (visual-quality brief 2026-12-10) so semantic HTML
- * — headings, paragraphs, links, code, lists, tables — reads native without
- * the model regenerating basic styling. The toolkit CSS below layers on top.
- */
+// Only the body's padding is included in the bridge height measurement.
+const FRAME_CSS = "html,body{margin:0!important;background:transparent!important;}" +
+  "html{padding:0!important;}body{padding:var(--viz-pad,14px)!important;}";
+
+/** Native element defaults below the shared toolkit and authored styles. */
 export const VISUALIZE_BASE_CSS = [
   "*{box-sizing:border-box}",
-  /* html/body spacing + transparency are enforced by the host-owned
-     `#ruke-theme` block (buildVisualizeDocument), after the model's markup. */
   "body{color:var(--theme-text,#e8e8e8);font-family:var(--ruke-font,system-ui,-apple-system,'Segoe UI',sans-serif);",
   "font-size:var(--chat-text,15px);line-height:var(--reading-line,1.65);}",
   "img{max-width:100%;}",
   "svg{max-width:100%;height:auto;}",
+  // SVG paint doesn't follow HTML color. Keep defaults below authored CSS,
+  // including explicit black, inherited group paint and animated strokes.
+  ":where(svg text,svg marker):where(:not([fill],[fill]:not([fill=none]) *)){fill:currentColor;}",
+  "@supports (fill:context-stroke){:where(svg marker):where(:not([fill],[fill]:not([fill=none]) *)){fill:context-stroke;}}",
+  ":where(svg line,svg polyline,svg path[marker-end],svg path[marker-start]):where(:not([stroke],[stroke] *)){stroke:var(--viz-line);}",
+  // A surface token used as an outline needs contrast against that surface.
+  ":where(svg [stroke^='var(--viz-structure']:not([stroke^='var(--viz-structure-dark'])){stroke:var(--viz-line);}",
   "canvas{max-width:100%;}",
   "h1,h2,h3,h4,h5,h6{font-weight:600;line-height:1.3;margin:0 0 .5em;color:var(--theme-text,#e8e8e8);}",
   "h1{font-size:1.3em;}h2{font-size:1.15em;}h3{font-size:1.05em;}h4,h5,h6{font-size:1em;}",
@@ -225,23 +229,19 @@ export const VISUALIZE_BASE_CSS = [
 export const VISUALIZE_STYLE_CSS = [
   ":root{",
   "--viz-text:var(--theme-text,#e8e8e8);",
-  "--viz-muted:var(--theme-muted,#a0a0a5);",
-  // Contrast law (brief §8): the faintest caption/annotation tone must still
-  // clear WCAG AA (4.5:1) against the structural fills — the previous
-  // fallback computed ~4.1:1 on --viz-structure.
-  "--viz-faint:var(--theme-muted-2,#8b8b90);",
+  "--viz-ink:var(--viz-text);",
+  "--viz-muted:color-mix(in srgb,var(--theme-muted,#a0a0a5) 60%,var(--viz-text));",
+  "--viz-faint:color-mix(in srgb,var(--theme-muted-2,#8b8b90) 52%,var(--viz-text));",
+  "--viz-line:color-mix(in srgb,var(--theme-border-strong,#39393b) 48%,var(--viz-text));",
   "--viz-border:var(--theme-border,#252526);",
-  "--viz-border-strong:var(--theme-border-strong,#39393b);",
+  "--viz-border-strong:color-mix(in srgb,var(--theme-border-strong,#39393b) 70%,var(--viz-text));",
   "--viz-surface:var(--theme-surface,#181818);",
   "--viz-surface-2:var(--theme-surface-2,#1e1e1e);",
   "--viz-hover:var(--theme-hover,#1c1c1c);",
   "--viz-input:var(--theme-input,#171717);",
   "--viz-radius:8px;--viz-radius-lg:12px;",
   "--viz-pad:14px;",
-  /* restrained semantic accents (F157 visual-direction law) — muted
-     mid-luminance family, every hue clearing WCAG AA on the structural fills
-     (#242426: 5.0–6.5:1); solid eye-comforting tones, never neon, electric or
-     oversaturated; teal/olive complete the distinguishable semantic range */
+  /* Category colors for marks and strokes. Labels use the text tokens. */
   "--viz-blue:#74a0c9;--viz-green:#82ab8b;--viz-teal:#6fa394;--viz-olive:#a3ab86;",
   "--viz-amber:#cfa466;--viz-red:#cd837f;--viz-purple:#9c8ecb;--viz-slate:#8d97a5;",
   "--viz-accent:var(--theme-accent,#c9c9cc);",
@@ -249,8 +249,9 @@ export const VISUALIZE_STYLE_CSS = [
   "--viz-active:var(--theme-active,#212121);",
   /* structural fills (F155 dark-theme law): medium-to-dark solid tones for
      bodies/housings/frames — never pastel, gradient or glass. */
-  "--viz-structure:#242426;--viz-structure-dark:#151517;--viz-structure-mid:#2e2e31;",
-  "--viz-error:var(--viz-red);",
+  "--viz-structure:#303c48;--viz-structure-dark:#212b35;--viz-structure-mid:#384858;",
+  "--viz-inset:#18242e;--viz-band:#285864;",
+  "--viz-error:var(--viz-red);--viz-error-text:var(--viz-error);",
   "}",
   /* typography — one heading scale shared with the native h2 default */
   ".viz-h{font-size:1.15em;font-weight:600;margin:0 0 .5em;color:var(--viz-text);}",
@@ -268,13 +269,23 @@ export const VISUALIZE_STYLE_CSS = [
   // track across the whole row.
   ".viz-grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),max-content));justify-content:start;}",
   ".viz-section{margin:0 0 1rem;}",
+  ".viz-gallery{display:flex;flex-wrap:wrap;gap:4px;border-radius:var(--viz-radius-lg);overflow:hidden;}",
+  ".viz-gallery>img{flex:1 1 180px;min-width:0;object-fit:cover;max-height:clamp(180px,45vw,420px);}",
+  ".viz-gallery img[data-asset-failed]{display:none;}",
   /* controls (F157 polish law): consistent sizing, quiet solid surfaces,
      clear hover/focus/active states, no gradients, no glow */
-  ".viz-btn{font:inherit;font-weight:500;padding:.45em 1.05em;border:1px solid var(--viz-border-strong);border-radius:var(--viz-radius);background:var(--viz-surface-2);color:var(--viz-text);cursor:pointer;transition:background-color .12s ease,border-color .12s ease;}",
+  ".viz-btn,.viz-input,.viz-select{font:inherit;font-size:.9em;line-height:1.4;min-height:32px;max-width:100%;border:1px solid var(--viz-border-strong);border-radius:6px;color:var(--viz-text);transition:background-color .12s ease,border-color .12s ease;}",
+  ".viz-btn{font-weight:500;padding:.35em .85em;background:var(--viz-surface-2);cursor:pointer;}",
   ".viz-btn:hover{background:var(--viz-hover);border-color:var(--viz-muted);}",
   ".viz-btn:focus-visible{outline:2px solid var(--viz-blue);outline-offset:2px;}",
   ".viz-btn[disabled]{opacity:.45;cursor:default;}",
-  ".viz-input,.viz-select{font:inherit;padding:.42em .65em;border:1px solid var(--viz-border-strong);border-radius:var(--viz-radius);background:var(--viz-input);color:var(--viz-text);transition:border-color .12s ease;}",
+  "label.viz-choice{display:flex;align-items:center;gap:.75em;padding:.6em .85em;border:1px solid var(--viz-border-strong);border-radius:var(--viz-radius);cursor:pointer;line-height:1.45;}",
+  ".viz-choice input{flex:none;margin:0;}",
+  ".viz-choice:hover{background:var(--viz-hover);}",
+  ".viz-choice:has(:checked){background:var(--viz-structure-dark);border-color:var(--viz-blue);}",
+  ".viz-choice:has(:focus-visible){outline:2px solid var(--viz-blue);outline-offset:2px;}",
+  ".viz-input,.viz-select{padding:.35em .65em;background:var(--viz-input);}",
+  "input.viz-input[type=range]{padding:0;border:0;background:transparent;}",
   ".viz-input:hover,.viz-select:hover{border-color:var(--viz-muted);}",
   ".viz-input:focus-visible,.viz-select:focus-visible{outline:2px solid var(--viz-blue);outline-offset:1px;border-color:var(--viz-blue);}",
   /* interaction states (F157 visual-direction law): selected/primary states
@@ -282,7 +293,7 @@ export const VISUALIZE_STYLE_CSS = [
      saturated or bright accent fill; the accent stays reserved for strokes,
      focus and state emphasis */
   ".viz-btn:active{background:var(--viz-active);}",
-  ".viz-btn[aria-pressed=\"true\"]{background:var(--viz-accent-soft);border-color:var(--viz-muted);font-weight:600;}",
+  ".viz-btn:is([aria-pressed=true],[aria-selected=true]){background:var(--viz-structure-mid);border-color:var(--viz-blue);font-weight:600;}",
   ".viz-btn--primary{background:var(--viz-structure-mid);border-color:var(--viz-muted);color:var(--viz-text);font-weight:600;}",
   ".viz-btn--primary:hover{background:var(--viz-surface-2);border-color:var(--viz-text);}",
   ".viz-btn--primary:active{background:var(--viz-active);}",
@@ -296,7 +307,7 @@ export const VISUALIZE_STYLE_CSS = [
   ".viz-table tr:last-child td{border-bottom:none;}",
   ".viz-table .num{text-align:right;font-variant-numeric:tabular-nums;}",
   /* diagram primitives */
-  ".viz-node{fill:var(--viz-surface);stroke:var(--viz-border-strong);stroke-width:1.5;}",
+  ".viz-node{fill:var(--viz-structure);stroke:var(--viz-line);stroke-width:1.5;}",
   ".viz-node--accent{stroke:var(--viz-accent);}",
   // Structural tone variants (F155): dark/mid solid fills for mechanical,
   // electronic and process bodies on the dark surface.
@@ -304,14 +315,15 @@ export const VISUALIZE_STYLE_CSS = [
   ".viz-node--mid{fill:var(--viz-structure-mid);}",
   ".viz-node--selected{fill:var(--viz-structure-mid);stroke:var(--viz-accent);stroke-width:2;}",
   ".viz-fill-dark{fill:var(--viz-structure-dark);}",
-  ".viz-fill-mid{fill:var(--viz-structure);}",
+  ".viz-fill-mid{fill:var(--viz-structure-mid);}",
+  ":where(.viz-fill-dark,.viz-fill-mid):where(:not([stroke],[stroke] *)){stroke:var(--viz-line);}",
   ".viz-connector{fill:none;stroke:var(--viz-muted);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;}",
   ".viz-connector--dashed{stroke-dasharray:5 4;}",
   /* diagram text at the calibrated SVG sizes (14px labels / 12px subs) */
   ".viz-node-label{fill:var(--viz-text);font-size:14px;font-weight:500;}",
   ".viz-node-sub{fill:var(--viz-muted);font-size:12px;}",
   ".viz-annotation{fill:var(--viz-faint);font-size:12px;}",
-  ".viz-leader{fill:none;stroke:var(--viz-muted);stroke-width:1;stroke-dasharray:4 4;opacity:.75;}",
+  ".viz-leader{fill:none;stroke:var(--viz-line);stroke-width:1;stroke-dasharray:4 4;}",
   ".viz-connector--active{stroke:var(--viz-accent);stroke-width:2;}",
   ".viz-error-text{fill:var(--viz-error);font-size:12px;}",
   /* color-encoding: hue signals category/state, not order */
@@ -324,6 +336,136 @@ export const VISUALIZE_STYLE_CSS = [
   ".viz-stroke-c{stroke:var(--viz-c,var(--viz-border-strong));}",
   "@media (prefers-reduced-motion:reduce){*{animation-duration:.001s!important;transition-duration:.001s!important;}}",
 ].join("\n");
+
+// One pass at the first laid-out frame. Limit geometry work to small diagrams.
+// Keep the original response intact, including all scripts and event handlers.
+const SVG_LABELS = String.raw`
+function prepareDiagram(svg) {
+  if (!svg.clientWidth || getComputedStyle(svg).colorScheme !== 'dark') return;
+  // An unresolved presentation attribute otherwise computes to inherited
+  // paint (often black/none). Preserve authored fallbacks and the cascade.
+  for (const el of svg.querySelectorAll('[stroke^="var("],[fill^="var("]')) {
+    for (const prop of ['fill','stroke']) {
+      const match = /^var\((--[\w-]+)\)$/.exec(el.getAttribute(prop));
+      if (!match || getComputedStyle(el).getPropertyValue(match[1])) continue;
+      const fallback = prop==='stroke' ? 'var(--viz-line)' :
+        el.closest('marker,text') ? 'currentColor' : 'var(--viz-structure)';
+      el.setAttribute(prop, 'var('+match[1]+','+fallback+')');
+    }
+  }
+  const texts = svg.querySelectorAll('text');
+  const panels = svg.querySelectorAll('rect,circle,ellipse');
+  if (!texts.length || texts.length > 160 || panels.length > 400) return;
+  const visible = el => el.ownerSVGElement===svg && !el.closest('defs,clipPath,mask,pattern,marker') &&
+    el.getClientRects().length && el.getScreenCTM() && getComputedStyle(el).visibility==='visible';
+  const bounds = el => ({el, box:el.getBoundingClientRect(), fill:getComputedStyle(el).fill});
+  const labels = Array.from(texts).filter(visible).map(bounds);
+  const shapes = Array.from(panels).filter(visible).map(bounds);
+  const cx = b => b.left + b.width / 2;
+  const cy = b => b.top + b.height / 2;
+  const inside = (a,b) => cx(a)>b.left && cx(a)<b.right && cy(a)>b.top && cy(a)<b.bottom;
+  function rgb(fill) {
+    if (fill.startsWith('rgb(')) return fill.match(/[\d.]+/g).map(Number);
+    if (fill.startsWith('color(srgb ')) return fill.match(/[\d.]+/g).map(v=>255*v);
+    return null;
+  }
+  function move(el,x,y) {
+    const p = new DOMPoint(x,y,0,0).matrixTransform(el.getScreenCTM().inverse());
+    if (isFinite(p.x) && isFinite(p.y))
+      el.setAttribute('transform', (el.getAttribute('transform') || '')+' translate('+p.x+' '+p.y+')');
+  }
+  // Only adapt near-white backing surfaces under light lettering. Keep
+  // matching repeats consistent, but never recolor a dark-on-light pair.
+  const light = new Set();
+  for (const panel of shapes) {
+    const {el,box,fill}=panel, c=rgb(fill);
+    if (!c || Math.min(...c)<225 || Math.max(...c)-Math.min(...c)>24 ||
+        el.getAnimations().length || getComputedStyle(el).opacity<1 || getComputedStyle(el).fillOpacity<1) continue;
+    const inverse = el.getScreenCTM().inverse();
+    const over = labels.filter(t => inside(t.box,box) &&
+      (el.compareDocumentPosition(t.el) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+      el.isPointInFill(new DOMPoint(cx(t.box),cy(t.box)).matrixTransform(inverse))).map(t=>rgb(t.fill));
+    if (over.some(color => !color || Math.max(...color)<140)) continue;
+    panel.key=[el.localName,fill,Math.round(box.width),Math.round(box.height)].join('/');
+    if (over.some(color => Math.min(...color)>165)) light.add(panel.key);
+  }
+  for (const {el,box,key} of shapes) {
+    if (light.has(key)) el.style.fill = box.height > 2*box.width ? 'var(--viz-band)' : 'var(--viz-inset)';
+  }
+  // A rotated label can have its anchor inside the band while its glyphs
+  // overflow. Fit it into the largest free interval along the band.
+  for (const t of labels) {
+    const {el,box}=t;
+    if (box.height<=box.width || el.getAttribute('text-anchor')!=='middle' || el.style.transform ||
+        !el.transform.baseVal.numberOfItems || el.getAnimations().length || el.children.length) continue;
+    const band = shapes.find(({el,box:b,fill}) => el.localName==='rect' && fill!=='none' &&
+      inside(box,b) && b.height>box.height && b.width>box.width && b.width<b.height &&
+      (box.top<b.top || box.bottom>b.bottom));
+    if (!band) continue;
+    const b=band.box;
+    const obstacles=labels.filter(l=>l!==t && inside(l.box,b)).map(l=>l.box).sort((a,b)=>a.top-b.top);
+    let start=b.top, gap=0, center=cy(b);
+    for (const r of obstacles.concat(b)) {
+      const end=r===b ? b.bottom : r.top;
+      if (end-start>gap) { gap=end-start; center=(start+end)/2; }
+      start=Math.max(start,r.bottom);
+    }
+    if (gap>box.height) {
+      move(el,cx(b)-cx(box),center-cy(box));
+      t.box=el.getBoundingClientRect();
+      el.style.paintOrder='stroke';
+      el.style.stroke=getComputedStyle(band.el).fill;
+      el.style.strokeWidth='0.24em';
+    }
+  }
+  if (document.body.querySelector('script') || svg.querySelector('animate,animateTransform') ||
+      !svg.querySelector('[marker-end],[marker-start]') || svg.getAnimations({subtree:true}).length) return;
+  // Separate overlapping end-aligned callouts, preserving their anchor edge.
+  const ends = labels.filter(t => t.el.getAttribute('text-anchor') === 'end' &&
+    !t.el.children.length && !t.el.hasAttribute('transform')).sort((a,b) => b.box.top-a.box.top);
+  for (let i=0; i<ends.length; i++) {
+    const t = ends[i];
+    const edge=shapes.find(({el,box:b,fill})=>el.localName==='rect' && fill==='none' &&
+      t.box.left<b.left && t.box.right>b.left && t.box.top>b.top && t.box.bottom<b.bottom);
+    if (edge) {
+      move(t.el,edge.box.left-t.box.right-t.box.height*0.6,0);
+      t.box=t.el.getBoundingClientRect();
+    }
+    for (const other of ends.slice(0,i)) {
+      const a=t.box, b=other.box;
+      if (a.left>=b.right || a.right<=b.left || a.bottom<=b.top || a.top>=b.bottom) continue;
+      move(t.el,0,b.top-a.bottom-a.height*0.25);
+      t.box=t.el.getBoundingClientRect();
+    }
+  }
+  const viewport=svg.getBoundingClientRect();
+  for (const label of labels) {
+    const {el,box}=label;
+    if (el.hasAttribute('transform') || getComputedStyle(el).stroke!=='none') continue;
+    // Move a caption off a frame edge only when the space below is free.
+    if (el.getAttribute('text-anchor')==='middle' && !el.children.length) {
+      const frame=shapes.find(s=>s.fill==='none' && s.el.localName==='rect' &&
+        box.left>s.box.left && box.right<s.box.right && box.top<s.box.bottom &&
+        box.bottom>s.box.bottom && s.box.height>box.height*2);
+      if (frame && !labels.some(t=>t.el!==el && t.box.top>box.top &&
+          t.box.top<frame.box.bottom+box.height*1.5 && t.box.right>box.left && t.box.left<box.right)) {
+        move(el,0,frame.box.bottom-box.top+box.height*0.45);
+        label.box=el.getBoundingClientRect();
+      }
+    }
+    if (!shapes.some(s=>s.fill!=='none' && inside(box,s.box))) {
+      el.style.paintOrder='stroke';
+      el.style.stroke='var(--theme-bg,#080808)';
+      el.style.strokeWidth='0.28em';
+      el.style.strokeLinejoin='round';
+    }
+  }
+  if (labels.some(t => t.box.left<viewport.left || t.box.right>viewport.right ||
+      t.box.top<viewport.top || t.box.bottom>viewport.bottom)) {
+    const b=svg.getBBox(), pad=Math.max(b.width,b.height)*0.02;
+    if (pad>0) svg.setAttribute('viewBox',[b.x-pad,b.y-pad,b.width+2*pad,b.height+2*pad].join(' '));
+  }
+}`;
 
 /**
  * The host bridge injected BEFORE the model's markup so `window.ruke` exists
@@ -344,7 +486,7 @@ export const VISUALIZE_BRIDGE_SCRIPT = [
   "window.__rukeBridge = true;",
   "var vizId = window.__rukeVizId || '';",
   "var pendingHeight = 0, rafId = 0;",
-  "var pendingAssets = {}, pendingResolvers = {};",
+  "var pendingAssets = Object.create(null), pendingResolvers = Object.create(null);",
   "function post(type, payload){",
   "  try { parent.postMessage({ __ruke: 'visualize', id: vizId, type: type, payload: payload || null }, '*'); } catch (e) {}",
   "}",
@@ -374,16 +516,23 @@ export const VISUALIZE_BRIDGE_SCRIPT = [
   "  }",
   "  var rs = pendingResolvers[ref] || [];",
   "  for (var j=0;j<rs.length;j++) rs[j](dataUrl || null);",
+  "  delete pendingAssets[ref];",
   "  delete pendingResolvers[ref];",
+  "  scheduleMeasure();",
   "}",
   "function scanAssets(){",
-  "  var els = document.querySelectorAll('[data-asset]');",
+  "  var els = document.querySelectorAll('[data-asset],img[src]');",
   "  for (var i=0;i<els.length;i++){",
   "    var el = els[i], ref = el.getAttribute('data-asset');",
+  // Plain public image links use the same guarded host fetch. Never grant
+  // the opaque frame network access or forward local/data URLs to the host.
+  "    var url = (ref || el.getAttribute('src') || '').trim();",
+  "    if (el.localName === 'img' && /^https?:[/][/]/i.test(url)) ref = 'image:' + url;",
   "    if (!ref || el.getAttribute('data-asset-resolved')) continue;",
   "    el.setAttribute('data-asset-resolved','1');",
+  "    el.addEventListener('load', scheduleMeasure);",
   "    (pendingAssets[ref] = pendingAssets[ref] || []).push(el);",
-  "    requestAsset(ref);",
+  "    if (pendingAssets[ref].length === 1) requestAsset(ref);",
   "  }",
   "}",
   "window.ruke = {",
@@ -418,8 +567,7 @@ export const VISUALIZE_BRIDGE_SCRIPT = [
   "    if (!el){ el = document.createElement('style'); el.id = 'ruke-theme'; document.head.appendChild(el); }",
   // Keep the renderer-owned outer-frame rule (edge padding + transparent
   // canvas) intact across live theme updates, not just the :root variables.
-  "    el.textContent = ':root{' + d.vars + ';min-height:1px}' +",
-  "      'html,body{margin:0!important;padding:var(--viz-pad,14px 0)!important;background:transparent!important;}';",
+  "    el.textContent = ':root{' + d.vars + ';min-height:1px}' + " + safeInlineJson(FRAME_CSS) + ";",
   "    scheduleMeasure();",
   "  } else if (d.action === 'visibility'){",
   "    window.dispatchEvent(new CustomEvent('ruke:visibility', { detail: { visible: !!d.visible } }));",
@@ -428,7 +576,18 @@ export const VISUALIZE_BRIDGE_SCRIPT = [
   "    applyAsset(d.ref, typeof d.dataUrl === 'string' ? d.dataUrl : null);",
   "  }",
   "});",
-  "function boot(){ post('ready', null); scanAssets(); scheduleMeasure(); }",
+  SVG_LABELS,
+  "function boot(){",
+  "  post('ready', null); scanAssets();",
+  "  requestAnimationFrame(function(){",
+  "    for (const svg of document.querySelectorAll('svg[viewBox]')) {",
+  "      if (svg.ownerSVGElement) continue;",
+  "      try { prepareDiagram(svg); } catch (e) { console.warn('SVG layout skipped', e); }",
+  "    }",
+  "    scheduleMeasure();",
+  "  });",
+  "  scheduleMeasure();",
+  "}",
   "if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);",
   "else boot();",
   "window.addEventListener('load', scheduleMeasure);",
@@ -459,8 +618,7 @@ export function buildVisualizeDocument(opts: VisualizeDocumentOptions): string {
     '<meta charset="utf-8">',
     '<meta http-equiv="Content-Security-Policy" content="' + VISUALIZE_CSP + '">',
     "<style>" + VISUALIZE_BASE_CSS + "</style>",
-    // Trusted renderer-owned outer frame, injected in `#ruke-theme` AFTER the
-    // model's <body> markup wins the cascade: the used color-scheme synced
+    // Trusted renderer-owned outer frame in `#ruke-theme`: color-scheme synced
     // from the host root (transparent canvas, never opaque white) + the
     // 12-16px edge padding + zero margin, `!important`-guarded so model
     // styles cannot reset the outer document theme.
@@ -468,7 +626,7 @@ export function buildVisualizeDocument(opts: VisualizeDocumentOptions): string {
     // iframe element starts collapsed at 0px (padding stays inside the
     // measured scrollHeight).
     "<style id=\"ruke-theme\">:root{" + opts.themeVars + ";min-height:1px}" +
-    "html,body{margin:0!important;padding:var(--viz-pad,14px 0)!important;background:transparent!important;}</style>",
+    FRAME_CSS + "</style>",
     "<style>" + VISUALIZE_STYLE_CSS + "</style>",
     "<script>window.__rukeVizId=" + safeInlineJson(opts.vizId) + ";</script>",
     "<script>window.__rukeInitialState=" + safeInlineJson(opts.initialState) + ";</script>",

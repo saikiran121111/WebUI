@@ -10,6 +10,7 @@ describe("TeX delimiter detection", () => {
   it("detects inline math", () => {
     expect(containsMath("Einstein wrote \\(E = mc^2\\) here")).toBe(true);
     expect(containsMath("the value $x$ is small")).toBe(true);
+    expect(containsMath("only $\\frac{1}{2}$ here")).toBe(true);
   });
 
   it("does not fire on plain prose", () => {

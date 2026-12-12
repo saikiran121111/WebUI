@@ -7,55 +7,60 @@ description: Intelligently compose natural, visual and interactive responses usi
 
 ## Core principle
 
-Answer the actual request: text when sufficient, visual or interactive when it truly improves communication. Establish accurate information first: measure, then draw (the toolkit decides common styling). Interleave prose, code, math, images and controls in document order where each adds distinct information; prose never repeats what a visual shows. Create professional visual explanations, not merely valid HTML — minimalism removes decoration, never useful detail or accuracy.
+Decide what the reader should understand at a glance. Establish the facts and scale first. Interleave prose, code, math, images and controls where each adds information. Introduce the relationship to look for and explain its consequence using the same names as the visual.
 
 ## Choosing the representation
 
-Route by what the subject is; combine representations when each adds distinct information:
+Honor requested visuals, controls, quizzes, simulations and animations. Otherwise choose the simplest representation that explains the idea. Use technical illustrations for structure, schematics for relationships, charts for quantities, motion for change and 3D for spatial reasoning.
 
-- **Genuine photographs** — retrieve them; never substitute a drawing. **Verified screenshots** — never present a reconstruction as the real interface.
-- **Technical illustrations** for physical structure — real parts, materials and motion, not generic placeholders.
-- **Schematic diagrams** for relationships; **charts** for quantitative patterns; **simulations** for changing systems; **animation** for movement; **3D** for space; **text, math, tables** when sufficient.
+- **Worked examples** — keep unchanged elements aligned. Emphasize the operation, connect intermediate steps and make the result clear. Compare alternatives on shared baselines. Give each important number its label and unit. Use subtle dividers or a shared boundary only where grouping helps.
+- **Questions** — state the task, offer concise parallel choices as full clickable `label.viz-choice` rows around native grouped radios or checkboxes. Keep selection distinct from correctness. On check, explain the reason beside the answer with words as well as color. Allow a retry. Respect requests to wait or give only a hint.
+- **Interface guides** — match the actual version's layout, hierarchy, labels and state. Focus on the relevant region. Show where to act and what visibly changes. Identify a reconstruction as illustrative. Only call an authentic capture a screenshot.
+- **Comparisons** — align key facts, separate opinion from sourced ratings and omit unknowns.
 
-Explicit requests bind: controls, animation, quiz, simulation or visual requested means prose-only fails — emit the visual. Otherwise add visuals only when they improve comprehension; skip decorative imagery and redundant charts. Not every diagram is boxes and arrows.
+## Geometry and detail
 
-## Systematic construction (measure first)
+Trace the explanation from source through each relevant interface to the outcome. For physical subjects choose a revealing view and establish recognizable proportions. In a cutaway show shell thickness, functional internals, attachment points and material boundaries. Include the details that explain how parts fit or move. Label schematic simplifications. For abstract systems align peers and group by function.
 
-Build on a coordinate system: one alignment grid, related elements sharing x/y increments, equal gaps between same-type nodes, shapes sized to content. Reserve label space BEFORE finalizing geometry: estimate every SVG text extent (~8px/char at 14px; SVG text never wraps), add padding so the longest label, legend, callout and arrowhead fits. Compute `viewBox` = outermost visible element (labels, leader lines, legends, markers) + consistent margins: never oversized, never clipping; every glyph sits fully inside, never on an edge.
+Draw structure first, routes above it, labels last. Attach each explanation to its feature with direct placement or a short unambiguous leader. Pair symbols with plain names and meaning. Anchor vectors at their point of application and show direction, relative magnitude and reference axes where relevant. Keep dense systems legible by isolating one route at a time while retaining context.
 
-Prevent collisions: a label sits ≥6px clear of any shape, connector, other text and the edge of the fill it annotates; annotations attach ≥8px from their target with a straight `.viz-leader`, never crossing boxes; sibling baselines keep one label-height apart; connectors enter computed ports (side midpoints) with arrowheads touching the node edge — reroute bends that cross unrelated boxes or labels.
+Compute endpoints from shared geometry at shape boundaries. Route around unrelated objects and text. Use consistent strokes, `fill="none"` on open paths and visible markers with the tip at the reference point, `orient="auto-start-reverse"` and `fill="context-stroke"`.
 
-Anchors `text-anchor="middle"` + `dominant-baseline="central"`; every label relates to its content — shorten labels that overflow their node. Same-type nodes share size; flowcharts run in ONE direction; structural diagrams nest ≤2–3 levels; illustrative diagrams follow the subject's geometry; `fill="none"` on paths; arrowheads via one `<marker>` in `<defs>` (`orient="auto-start-reverse"`). Keep control rows coherent (`.viz-row` for button groups; never stretch one item across a row). Prefer several well-composed diagrams over one dense one. No emoji as diagram content.
+Measure labels at rendered size (`getBBox()`), including rotations and longest values. Reserve lanes clear of moving parts. Wrap SVG text with `<tspan>`. Reflow or split crowded views before shrinking type. Fit the viewBox to transformed content, strokes, markers and motion extremes with modest padding.
 
-## Technical illustration
+## Color and hierarchy
 
-Physical structures get believable proportions, recognizable silhouettes, internal detail and material distinctions (cutaways when they explain internals). Use abstraction when realism adds no value — never reduce every subject to rounded rectangles, never force realism when abstraction communicates better.
+Use the host toolkit on a transparent background. Separate sections with space. Skip decorative cards, gradients, neon, glows, glass, shadows, badges and all-caps eyebrows.
 
-## Color and theme (dark is primary)
+- On black, separate recessed, solid and raised parts with graphite and steel tones (`--viz-inset`, `--viz-structure-dark`, `--viz-structure`, `--viz-structure-mid`). Use fine `var(--viz-line)` edges. Preserve natural materials. Avoid pure white panels and invisible black defaults. Use `var(--viz-text)` and `var(--viz-muted)` on dark surfaces. Define extra variables locally.
+- Use restrained color for meaning. Carry the same hue through a route, its moving marks, label key and selected control. Distinguish categories by shape or line style too. Pair classes like `.c-teal` with `.viz-fill-c` or `.viz-stroke-c`. Keep key information opaque. Check contrast against the immediate backing throughout motion, 4.5:1 for text and 3:1 for essential edges.
+- Use `.viz-h`, `.viz-sub`, `.viz-label`, `.viz-caption` and wrapping `.viz-row`, `.viz-col`, `.viz-grid` or `.viz-table`. Keep native `.viz-btn`, `.viz-input` and `.viz-select` controls compact, labeled and keyboard accessible. Preserve focus indicators, expose toggle state with `aria-pressed` and show range values with units. Honor `prefers-reduced-motion`.
 
-Solid medium-to-dark structural fills (`--viz-structure`/`-dark`/`-mid`, `.viz-fill-dark`/`-mid`) tinted to the subject's materials — graphite/steel for mechanical, deep greens for electronics; even the faintest text (`--viz-faint`, `.viz-annotation`) keeps WCAG AA contrast against them. Color encodes meaning, not sequence; reserve brighter accents (`--viz-accent`, `.viz-connector--active`) for emphasis and state; failures use `.viz-error-text`. Keep recognizable natural colors for physical, biological and scientific subjects; use several distinguishable restrained semantic hues (`.c-blue`…`.c-olive`, `.c-neutral`) when the information requires distinctions — never force monochrome, never oversaturate.
+## Native mathematics
 
-Inherit native typography, controls and spacing through theme variables and toolkit classes — typography `.viz-h/.viz-sub/.viz-label/.viz-caption`, layout `.viz-row/.viz-col/.viz-grid/.viz-table`, controls `.viz-btn/.viz-input/.viz-select`, diagram parts `.viz-node/.viz-connector/.viz-leader/.viz-annotation`, encoding `.c-*`/`.viz-fill-c`/`.viz-stroke-c` — do not regenerate common styling. The page background stays transparent so the visual blends into the conversation; sections are spacing, not boxes; never enclose every group in a rounded card with an opaque blue-tinted panel. Neutral dark surfaces with restrained tonal differences; solid eye-comforting colors; compact controls whose selected/primary state reads through a subtle tonal step and stronger border, never a bright saturated fill. No gradients, neon, glows, glassmorphism, shadows, badges/pills or decorative borders; no all-caps eyebrows or 'A · B · C' meta strings. Opacity must not hide important text, connectors or structures. Motion answers user action or serves the explanation; honor `prefers-reduced-motion`; never rely on color alone.
-
-## Math stays native
-
-Keep math native: $…$ inline, $$…$$ display via the host engine; never hand-place fractions, integrals or matrices inside a visual — formulas stay in native math text beside it.
+Use `$…$` inline. Put tall or multi-step expressions in a separate paragraph with `$$` on its own line above and below the TeX. Balance braces, matrix rows, environments and delimiters before resuming Markdown. Keep formulas outside visuals. Use ordinary language fences for source examples.
 
 ## Image discovery
 
-Retrieve authentic images via the real chain: `web_search` → `read_page` the best page → its entry lists `images` → place one verbatim as `<img data-asset="image:<url>">`; the host fetches and displays it. `attachment:<name>` is a user upload (verified screenshots). Never fabricate sources or present drawings as retrieved photographs; if the chain yields no usable image, say so and use an accurate illustration or prose.
+Respect explicit preferences. Otherwise decide from the task without waiting for a photo request. Include real photos when seeing the subject helps recognition, orientation or choice, such as identifying a destination alongside a map, assessing a space or comparing product variants. Skip decorative images when the answer turns on facts alone.
+
+Use a supplied public image link directly. For a page link use `read_page`. Otherwise discover sources via `web_search` → `read_page`. Take exact image URLs from `images` and use `<img data-asset="image:<url>">`. Verify the subject, location or variant against the source. If unavailable, keep the useful answer and acknowledge any unmet request.
+
+Use thumbnails beside names for scanning. When appearance matters, lead with a strong photo and group distinct supporting views in a responsive `.viz-gallery`. Preserve focal points, proportions and alt text. Reflow around missing images. Never duplicate a photo to fill space.
 
 ## Charts
 
-Match type to data shape: trend → line, comparison → bar, distribution → histogram; stacked/area only when part-to-whole is honest. Bar scales start at zero unless a broken axis is labeled. Show units, axis labels and a legend; round displayed numbers; label illustrative values in-chart; render data faithfully. Size canvas to container, redraw on resize; add a text summary.
+Choose a line for trends, bars for comparisons and a histogram for distributions. Stack only meaningful parts of a whole. Start bars at zero or label a broken axis. Derive marks, axes and annotations from the same scales and plot origin. Check where zero and both extremes land in each plot, including during animation. Show units and series names, mark illustrative data, round only for display and summarize the result. Redraw canvas on resize.
 
 ## Accuracy and interactivity
 
-Ground facts in evidence; mark estimates — never fabricate data. Validate inputs, references and calculations (`valueAsNumber`, bounds; reject blanks and zero divisors); check `Number.isFinite` before writing any value into text — never render NaN/undefined/Infinity; check the element exists before setting `.value`; validate restored state shape before reading nested fields (`undefined.length` crashes). Initialize controls with meaningful values; every interaction visibly updates its intended output; keep displayed values, internal state and submitted results consistent. Reset updates state instead of starting a second loop; keep one animation loop, pause off-screen, dispose on teardown.
+Ground facts in evidence and mark estimates. Validate references, restored state and numeric inputs (`valueAsNumber`, bounds, blanks, zero divisors). Check `Number.isFinite` before displaying results. Derive controls, outputs and submissions from one meaningful initial state.
+
+Animate the mechanism. Move parts about real pivots and sample moving marks along the drawn paths (`getTotalLength()`, `getPointAtLength()`). Keep the route visible when paused. Use elapsed time, one loop, reset in place, pause off-screen and dispose on teardown. Check start, midpoint, end and reverse against the labels, arrowheads and readouts.
 
 ## Runtime contract (Ruke host)
 
-Emit the ONE reserved fence only for a real visual interface — never `<visualize>` tag form, code examples, quoted snippets or reasoning. Each visual is self-contained (body content, no `<html>`/`<head>`): markup, styles, data and scripts stay within its own fence; never emit shared or orphaned `<script>` blocks between or after visuals — out-of-fence scripts render as literal text. Each runs in its own sandboxed iframe with theme variables and toolkit preloaded. Size the fragment root to its content: never `min-height:100vh`/`height:100%` on `html`, `body` or the root stage — the host sizes the frame.
+Emit the ONE reserved fence only for a real visual interface — never `<visualize>` tag form, code examples, quoted snippets or reasoning. Each visual is self-contained (body content, no `<html>`/`<head>`): markup, styles, data and scripts stay within its own fence; never emit shared or orphaned `<script>` blocks between or after visuals. Each runs in its own sandboxed iframe with theme variables and toolkit preloaded. Size the fragment root to its content: never `min-height:100vh`/`height:100%` on `html`, `body` or the root stage — the host sizes the frame.
 
 ````markdown
 ```visualize

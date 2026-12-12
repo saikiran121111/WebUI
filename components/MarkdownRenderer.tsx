@@ -91,15 +91,16 @@ export default memo(function MarkdownRenderer({
   // SURFACED — raw `$…$` source stays readable, but the user is told the
   // native math engine is unavailable. Never a silent broken fallback.
   const [mathFailed, setMathFailed] = useState(false);
+  const needsMath = !mathMod && !mathFailed && containsMath(content);
 
   useEffect(() => {
-    if (mathMod || mathFailed || !containsMath(content)) return;
+    if (!needsMath) return;
     let active = true;
     loadMathBundle()
       .then(mod => { if (active) { if (mod) setMathMod(mod as MathModule); else setMathFailed(true); } })
       .catch(() => { if (active) setMathFailed(true); });
     return () => { active = false; };
-  }, [content, mathMod, mathFailed]);
+  }, [needsMath]);
 
   const plugins = useMemo(() => {
     // Orphan-script law (§2): out-of-fence `<script>`/`<style>` REGIONS split

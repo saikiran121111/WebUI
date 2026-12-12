@@ -63,6 +63,11 @@ describe("fetchVisualAsset retrieval", () => {
     expect(await fetchVisualAsset(PUBLIC + "/big.png")).toBeNull();
   });
 
+  it("rejects oversized image streams without a declared length", async () => {
+    mockFetch(() => imageResponse(new Uint8Array(MAX_VISUAL_ASSET_BYTES + 1)));
+    expect(await fetchVisualAsset(PUBLIC + "/stream.png")).toBeNull();
+  });
+
   it("follows a safe redirect and refuses one into a private host", async () => {
     const fn = mockFetch((url) =>
       url === PUBLIC + "/start.png"

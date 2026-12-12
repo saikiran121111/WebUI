@@ -6,7 +6,7 @@
  * on its own origin and delivers the image to the iframe as a `data:` URL.
  *
  * Reuses the existing retrieval infrastructure:
- *   - `ssrf.ts` `isSafeUrlWithDns` (DNS-aware SSRF entry guard) + `isSafeUrl`
+ *   - `ssrf.ts` `isSafeUrlWithDns` (DNS-aware SSRF guard at entry and on redirects)
  *     (every redirect hop must stay public) — no private/link-local/metadata
  *     targets, no DNS-rebinding, no credentials in URLs.
  *   - `net.ts` `readBounded` (binary `sink`) — the body is capped at
@@ -17,7 +17,7 @@
  * in-memory cache (per server process) avoids re-fetching the same image within
  * a session. It is an optimization, never a dependency.
  */
-import { isSafeUrlWithDns, isSafeUrl } from "./ssrf";
+import { isSafeUrlWithDns } from "./ssrf";
 import { readBounded } from "./net";
 
 /** Hard ceiling on one retrieved image (bytes read off the wire). */
@@ -68,7 +68,7 @@ export async function fetchVisualAsset(url: string): Promise<string | null> {
       } catch {
         return null;
       }
-      if (!isSafeUrl(next)) return null; // redirect target must be public+safe
+      if (!(await isSafeUrlWithDns(next))) return null;
       current = next;
       continue;
     }
@@ -82,12 +82,14 @@ export async function fetchVisualAsset(url: string): Promise<string | null> {
     const encoding = (res.headers.get("content-encoding") ?? "").toLowerCase();
     const sink: { bytes?: Uint8Array } = {};
     try {
-      await readBounded(res.body, MAX_VISUAL_ASSET_BYTES, encoding.includes("gzip"), sink);
+      // readBounded returns a prefix. Probe one byte beyond the limit so
+      // chunked responses cannot be presented as complete images.
+      await readBounded(res.body, MAX_VISUAL_ASSET_BYTES + 1, encoding.includes("gzip"), sink);
     } catch {
       return null;
     }
     const bytes = sink.bytes;
-    if (!bytes || bytes.byteLength === 0) return null;
+    if (!bytes || bytes.byteLength === 0 || bytes.byteLength > MAX_VISUAL_ASSET_BYTES) return null;
     const dataUrl = `data:${type};base64,${Buffer.from(bytes).toString("base64")}`;
     if (cache.size >= CACHE_MAX_ENTRIES) {
       const oldest = cache.keys().next().value;
