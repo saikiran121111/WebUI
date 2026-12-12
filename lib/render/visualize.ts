@@ -36,8 +36,8 @@ export const MAX_ASSET_BYTES = 8 * 1024 * 1024;
  * fence at end-of-stream, or null when no visualize fence is open. While a
  * turn streams, an unterminated fence would otherwise render its partial
  * source into the DOM (raw generated HTML exposure) and let JavaScript run
- * against half-finished markup. Callers CUT the content at this offset so the
- * visual appears atomically once its closing fence arrives.
+ * against half-finished markup. This separates the inert draft from completed
+ * Markdown and the executable sandbox.
  *
  * Mirrors the simplified fence scan already used by stabilizeStreamingTables:
  * a fence opens with ≥3 backticks/tildes (≤3 leading spaces) and closes with a
@@ -196,7 +196,25 @@ export const VISUALIZE_BASE_CSS = [
   "*{box-sizing:border-box}",
   "body{color:var(--theme-text,#e8e8e8);font-family:var(--ruke-font,system-ui,-apple-system,'Segoe UI',sans-serif);",
   "font-size:var(--chat-text,15px);line-height:var(--reading-line,1.65);}",
-  "img{max-width:100%;}",
+  "img{max-width:100%;height:auto;}",
+  "figure{margin:0;min-width:0}figcaption{font-size:.88em;line-height:1.5;color:var(--viz-muted);margin-top:.5em;overflow-wrap:anywhere}",
+  "html{overflow:hidden}body{overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--viz-border-strong) transparent;}",
+  ":where(button,select,input,textarea,output,table){font:inherit;font-variant-numeric:tabular-nums;}",
+  ":where(button,select,textarea,input:not([type=range],[type=checkbox],[type=radio],[type=color],[type=file],[type=hidden])){color:var(--viz-text);background:var(--viz-input);border:1px solid var(--viz-border-strong);border-radius:7px;font-size:.9em;line-height:1.35;min-height:34px;max-width:100%;padding:.4em .7em;}",
+  ":where(button,select){cursor:pointer;background-color:var(--viz-surface-2);font-weight:500;transition:background-color .14s,border-color .14s;}",
+  ":where(select){padding-inline-end:1em;text-overflow:ellipsis;}",
+  ":where(button:hover:enabled,select:hover:enabled){background-color:var(--viz-active);border-color:var(--viz-muted);}",
+  ":where(button[aria-pressed=true],button[aria-current=true],button[aria-selected=true]){background:var(--viz-active);border-color:var(--viz-muted);font-weight:600;}",
+  ":where(button,input,select,textarea):disabled{opacity:.52;cursor:default;}",
+  ":where(button,input,select,textarea,a):focus-visible{outline:2px solid var(--viz-blue);outline-offset:2px;}",
+  ":where(input[type=number]){min-width:5ch;field-sizing:content;}",
+  ":where(input[type=range]){max-width:100%;margin:0;vertical-align:middle;}",
+  ":where(label:has(>input:is([type=radio],[type=checkbox]))){cursor:pointer;}",
+  ":where(label:has(>input:checked)){background:var(--viz-active);}",
+  ":where(table){font-variant-numeric:tabular-nums;}",
+  ":where(table:has(input) td,math){white-space:nowrap;}",
+  ":where(body,div,section,form):has(>table){max-width:100%;overflow-x:auto;scrollbar-width:thin;}",
+  ":where([role=group],[role=tablist]){flex-wrap:wrap;}",
   "svg{max-width:100%;height:auto;}",
   // SVG paint doesn't follow HTML color. Keep defaults below authored CSS,
   // including explicit black, inherited group paint and animated strokes.
@@ -213,6 +231,10 @@ export const VISUALIZE_BASE_CSS = [
   "code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em;background:var(--theme-surface-2,#1e1e1e);padding:.1em .35em;border-radius:4px;}",
   "ul,ol{margin:0 0 .7em;padding-left:1.4em;}li{margin:.2em 0;}",
   "table{border-collapse:collapse;}td,th{padding:.35em .55em;}th{font-weight:600;text-align:left;}",
+  "table:has(input) td{padding:.15em;}",
+  ":where(div,section,form):not(.viz-row,.viz-grid,.viz-col):has(> [role=tablist]) > :where(div,section,form) + :where(div,section,form){margin-block-start:12px;}",
+  ":where(div,section,form):not(.viz-row,.viz-grid,.viz-col)>:where(div,section):has(>button) + :where(div,section,canvas,svg,table){margin-block-start:10px;}",
+  ":where(div,section,form):not(.viz-row,.viz-grid,.viz-col)>:where(div,section,table) + :where(div):has(>button){margin-block-start:10px;}",
   "hr{border:none;border-top:1px solid var(--theme-border,#252526);margin:1rem 0;}",
   "strong{font-weight:600;}",
 ].join("\n");
@@ -232,9 +254,9 @@ export const VISUALIZE_STYLE_CSS = [
   "--viz-ink:var(--viz-text);",
   "--viz-muted:color-mix(in srgb,var(--theme-muted,#a0a0a5) 60%,var(--viz-text));",
   "--viz-faint:color-mix(in srgb,var(--theme-muted-2,#8b8b90) 52%,var(--viz-text));",
-  "--viz-line:color-mix(in srgb,var(--theme-border-strong,#39393b) 48%,var(--viz-text));",
+  "--viz-line:color-mix(in srgb,var(--theme-border-strong,#39393b) 68%,var(--viz-text));",
   "--viz-border:var(--theme-border,#252526);",
-  "--viz-border-strong:color-mix(in srgb,var(--theme-border-strong,#39393b) 70%,var(--viz-text));",
+  "--viz-border-strong:color-mix(in srgb,var(--theme-border-strong,#39393b) 90%,var(--viz-text));",
   "--viz-surface:var(--theme-surface,#181818);",
   "--viz-surface-2:var(--theme-surface-2,#1e1e1e);",
   "--viz-hover:var(--theme-hover,#1c1c1c);",
@@ -263,14 +285,15 @@ export const VISUALIZE_STYLE_CSS = [
   /* layout helpers (wrap at phone widths; no forced cards) */
   ".viz-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;}",
   ".viz-col{display:flex;flex-direction:column;gap:10px;}",
-  // Related-element gaps stay in the 8-16px band; the 140px floor adapts the
-  // column count at narrow viewports without horizontal overflow. Tracks cap
-  // at max-content (F157 responsive law): a leftover item never stretches its
-  // track across the whole row.
-  ".viz-grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),max-content));justify-content:start;}",
+  // Wrap independent groups as units, with local overflow for wide tables.
+  ".viz-grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));}",
+  ".viz-grid>*,.viz-col>*{min-width:0;}",
+  ".viz-row>*,.viz-col>*{max-width:100%;}",
+  ".viz-row>label{display:inline-flex;align-items:center;gap:.55em;flex-wrap:wrap;font-size:.9em;}",
+  ".viz-row>output{font-variant-numeric:tabular-nums;}",
   ".viz-section{margin:0 0 1rem;}",
-  ".viz-gallery{display:flex;flex-wrap:wrap;gap:4px;border-radius:var(--viz-radius-lg);overflow:hidden;}",
-  ".viz-gallery>img{flex:1 1 180px;min-width:0;object-fit:cover;max-height:clamp(180px,45vw,420px);}",
+  ".viz-gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:16px;align-items:start;}",
+  ".viz-gallery img{display:block;width:100%;object-fit:contain;border-radius:var(--viz-radius);}",
   ".viz-gallery img[data-asset-failed]{display:none;}",
   /* controls (F157 polish law): consistent sizing, quiet solid surfaces,
      clear hover/focus/active states, no gradients, no glow */
@@ -282,7 +305,7 @@ export const VISUALIZE_STYLE_CSS = [
   "label.viz-choice{display:flex;align-items:center;gap:.75em;padding:.6em .85em;border:1px solid var(--viz-border-strong);border-radius:var(--viz-radius);cursor:pointer;line-height:1.45;}",
   ".viz-choice input{flex:none;margin:0;}",
   ".viz-choice:hover{background:var(--viz-hover);}",
-  ".viz-choice:has(:checked){background:var(--viz-structure-dark);border-color:var(--viz-blue);}",
+  ".viz-choice:has(:checked){background:color-mix(in srgb,var(--viz-blue) 10%,var(--viz-surface));border-color:var(--viz-blue);}",
   ".viz-choice:has(:focus-visible){outline:2px solid var(--viz-blue);outline-offset:2px;}",
   ".viz-input,.viz-select{padding:.35em .65em;background:var(--viz-input);}",
   "input.viz-input[type=range]{padding:0;border:0;background:transparent;}",
@@ -293,7 +316,7 @@ export const VISUALIZE_STYLE_CSS = [
      saturated or bright accent fill; the accent stays reserved for strokes,
      focus and state emphasis */
   ".viz-btn:active{background:var(--viz-active);}",
-  ".viz-btn:is([aria-pressed=true],[aria-selected=true]){background:var(--viz-structure-mid);border-color:var(--viz-blue);font-weight:600;}",
+  ".viz-btn:is([aria-pressed=true],[aria-selected=true],[aria-current=true]){background:var(--viz-active);border-color:var(--viz-muted);font-weight:600;}",
   ".viz-btn--primary{background:var(--viz-structure-mid);border-color:var(--viz-muted);color:var(--viz-text);font-weight:600;}",
   ".viz-btn--primary:hover{background:var(--viz-surface-2);border-color:var(--viz-text);}",
   ".viz-btn--primary:active{background:var(--viz-active);}",
@@ -340,11 +363,43 @@ export const VISUALIZE_STYLE_CSS = [
 // One pass at the first laid-out frame. Limit geometry work to small diagrams.
 // Keep the original response intact, including all scripts and event handlers.
 const SVG_LABELS = String.raw`
+// Intersect the center line in each node's own coordinate system. A line
+// can live in a different transformed group from either endpoint.
+function connect(line, from, to, retry=true) {
+  const inverse = line.getScreenCTM().inverse();
+  function node(el) {
+    const b = el.getBBox(), m = el.getScreenCTM();
+    const center = new DOMPoint(b.x+b.width/2,b.y+b.height/2);
+    return {center, m, b, point:center.matrixTransform(m), round:/^(circle|ellipse)$/.test(el.localName)};
+  }
+  const a = node(from), b = node(to);
+  if (retry && (!a.b.width || !a.b.height || !b.b.width || !b.b.height)) {
+    nativeFrame(() => { if (line.isConnected) connect(line,from,to,false); });
+    return;
+  }
+  function port(n, other, suffix) {
+    const dest = other.point.matrixTransform(n.m.inverse());
+    const dx = dest.x-n.center.x, dy = dest.y-n.center.y;
+    const x = 2*Math.abs(dx)/n.b.width, y = 2*Math.abs(dy)/n.b.height;
+    const scale = n.round ? Math.hypot(x,y) : Math.max(x,y);
+    if (!Number.isFinite(scale) || scale <= 0) return;
+    const p = new DOMPoint(n.center.x+dx/scale,n.center.y+dy/scale).matrixTransform(n.m).matrixTransform(inverse);
+    line.setAttribute('x'+suffix,+p.x.toFixed(6));
+    line.setAttribute('y'+suffix,+p.y.toFixed(6));
+  }
+  port(a,b,1); port(b,a,2);
+}
+function scale(lo, hi, start, end) {
+  const f = value => hi===lo ? (start+end)/2 : start+(value-lo)/(hi-lo)*(end-start);
+  f.invert = pixel => start===end ? (lo+hi)/2 : lo+(pixel-start)/(end-start)*(hi-lo);
+  return f;
+}
 function prepareDiagram(svg) {
-  if (!svg.clientWidth || getComputedStyle(svg).colorScheme !== 'dark') return;
+  if (!svg.clientWidth) return;
+  const dark = getComputedStyle(svg).colorScheme === 'dark';
   // An unresolved presentation attribute otherwise computes to inherited
   // paint (often black/none). Preserve authored fallbacks and the cascade.
-  for (const el of svg.querySelectorAll('[stroke^="var("],[fill^="var("]')) {
+  if (dark) for (const el of svg.querySelectorAll('[stroke^="var("],[fill^="var("]')) {
     for (const prop of ['fill','stroke']) {
       const match = /^var\((--[\w-]+)\)$/.exec(el.getAttribute(prop));
       if (!match || getComputedStyle(el).getPropertyValue(match[1])) continue;
@@ -358,12 +413,34 @@ function prepareDiagram(svg) {
   if (!texts.length || texts.length > 160 || panels.length > 400) return;
   const visible = el => el.ownerSVGElement===svg && !el.closest('defs,clipPath,mask,pattern,marker') &&
     el.getClientRects().length && el.getScreenCTM() && getComputedStyle(el).visibility==='visible';
+  const vb=svg.viewBox.baseVal;
+  const responsive=(svg.getAttribute('width')==='100%' || svg.style.width==='100%') && !svg.style.minWidth && vb.width>0;
+  const minWidth=Math.ceil(vb.width*.75);
   const bounds = el => ({el, box:el.getBoundingClientRect(), fill:getComputedStyle(el).fill});
   const labels = Array.from(texts).filter(visible).map(bounds);
   const shapes = Array.from(panels).filter(visible).map(bounds);
   const cx = b => b.left + b.width / 2;
   const cy = b => b.top + b.height / 2;
   const inside = (a,b) => cx(a)>b.left && cx(a)<b.right && cy(a)>b.top && cy(a)<b.bottom;
+  const overlaps = (a,b,g=0) => a.left<b.right+g && a.right>b.left-g && a.top<b.bottom+g && a.bottom>b.top-g;
+  const backing = t => shapes.find(s=>s.fill!=='none' && inside(t.box,s.box) &&
+    s.el.parentNode===t.el.parentNode && s.box.width>t.box.width*.8 && s.box.height>t.box.height);
+  // Never enlarge lettering beyond the actual space inside a node. Revert
+  // growth that crowds a sibling baseline, keeping the original type scale.
+  if (responsive) {
+    const floor=Math.min(16,12*vb.width/svg.clientWidth);
+    const small=labels.filter(t=>!t.el.children.length && !t.el.style.fontSize &&
+      parseFloat(getComputedStyle(t.el).fontSize)<floor);
+    for (const t of small) t.el.style.fontSize=floor+'px';
+    for (const t of small) t.box=t.el.getBoundingClientRect();
+    const crowded=small.filter(t=>{
+      const panel=backing(t);
+      return panel && (t.box.width>panel.box.width-8 ||
+        labels.some(l=>l!==t && overlaps(l.box,t.box) && inside(l.box,panel.box)));
+    });
+    for (const t of crowded) t.el.style.removeProperty('font-size');
+    for (const t of crowded) t.box=t.el.getBoundingClientRect();
+  }
   function rgb(fill) {
     if (fill.startsWith('rgb(')) return fill.match(/[\d.]+/g).map(Number);
     if (fill.startsWith('color(srgb ')) return fill.match(/[\d.]+/g).map(v=>255*v);
@@ -377,7 +454,7 @@ function prepareDiagram(svg) {
   // Only adapt near-white backing surfaces under light lettering. Keep
   // matching repeats consistent, but never recolor a dark-on-light pair.
   const light = new Set();
-  for (const panel of shapes) {
+  if (dark) for (const panel of shapes) {
     const {el,box,fill}=panel, c=rgb(fill);
     if (!c || Math.min(...c)<225 || Math.max(...c)-Math.min(...c)>24 ||
         el.getAnimations().length || getComputedStyle(el).opacity<1 || getComputedStyle(el).fillOpacity<1) continue;
@@ -418,8 +495,59 @@ function prepareDiagram(svg) {
       el.style.strokeWidth='0.24em';
     }
   }
-  if (document.body.querySelector('script') || svg.querySelector('animate,animateTransform') ||
-      !svg.querySelector('[marker-end],[marker-start]') || svg.getAnimations({subtree:true}).length) return;
+  const viewport=svg.getBoundingClientRect();
+  const scripted=!!document.body.querySelector('script');
+  // Generated scripts may replace their labels each frame. Preserve enough
+  // viewport for the unmodified labels as well as this initial layout.
+  const original=scripted ? labels.map(t=>t.box) : [];
+  // Reject a candidate baseline crossing a visible wire. Restrict hit
+  // testing to nearby strokes and a bounded sample of the label footprint.
+  const wires=Array.from(svg.querySelectorAll('line,polyline,path,circle,ellipse')).slice(0,160)
+    .filter(el=>visible(el) && getComputedStyle(el).stroke!=='none' &&
+      (el.localName==='line' || getComputedStyle(el).fill==='none'))
+    .map(el=>({el,box:el.getBoundingClientRect(),inv:el.getScreenCTM().inverse()}));
+  function crossesWire(r) {
+    return wires.some(w=>{
+      if (!overlaps(r,w.box,2)) return false;
+      for (let i=0;i<=12;i++) {
+        for (const y of [cy(r),r.top+1,r.bottom-1]) {
+          const p=new DOMPoint(r.left+r.width*i/12,y).matrixTransform(w.inv);
+          if (w.el.isPointInStroke(p)) return true;
+        }
+      }
+      return w.box.height<2 && w.box.top>r.top && w.box.bottom<r.bottom;
+    });
+  }
+  const movable = t => !t.el.children.length && !t.el.hasAttribute('transform') &&
+    !t.el.style.transform && !t.el.getAnimations().length &&
+    !t.el.closest('[clip-path],mask,a,[role=button]') &&
+    !backing(t);
+  // Move loose annotations only. Preserve the original anchor's horizontal
+  // span and try the nearest clear baseline before expanding the viewBox.
+  for (const t of labels.slice().sort((a,b)=>b.box.width-a.box.width)) {
+    const r=t.box;
+    if (!r.height || !r.width || !movable(t)) continue;
+    const dx = Math.max(viewport.left+6-r.left,Math.min(0,viewport.right-6-r.right));
+    const shift = Math.abs(dx)<r.width*.85 ? dx : 0;
+    const candidates = [0];
+    for (const other of labels) {
+      if (other===t || !overlaps(r,other.box)) continue;
+      candidates.push(other.box.top-r.bottom-3,other.box.bottom-r.top+3);
+    }
+    if (!shift && candidates.length===1 && !crossesWire(r)) continue;
+    const step=r.height+3;
+    candidates.push(step,-step,2*step,-2*step,2.5*step,-2.5*step);
+    for (const dy of candidates.sort((a,b)=>Math.abs(a)-Math.abs(b))) {
+      const box=new DOMRect(r.left+shift,r.top+dy,r.width,r.height);
+      if (Math.abs(dy)>2.5*step || labels.some(l=>l!==t && overlaps(box,l.box,2))) continue;
+      if (shapes.some(s=>s.fill!=='none' && overlaps(box,s.box) && !inside(r,s.box)) || crossesWire(box)) continue;
+      if (shift || dy) { move(t.el,shift,dy); t.box=box; }
+      break;
+    }
+  }
+  const staticDiagram = !scripted && !svg.querySelector('animate,animateTransform') &&
+    svg.querySelector('[marker-end],[marker-start]') && !svg.getAnimations({subtree:true}).length;
+  if (staticDiagram) {
   // Separate overlapping end-aligned callouts, preserving their anchor edge.
   const ends = labels.filter(t => t.el.getAttribute('text-anchor') === 'end' &&
     !t.el.children.length && !t.el.hasAttribute('transform')).sort((a,b) => b.box.top-a.box.top);
@@ -438,7 +566,6 @@ function prepareDiagram(svg) {
       t.box=t.el.getBoundingClientRect();
     }
   }
-  const viewport=svg.getBoundingClientRect();
   for (const label of labels) {
     const {el,box}=label;
     if (el.hasAttribute('transform') || getComputedStyle(el).stroke!=='none') continue;
@@ -453,17 +580,35 @@ function prepareDiagram(svg) {
         label.box=el.getBoundingClientRect();
       }
     }
-    if (!shapes.some(s=>s.fill!=='none' && inside(box,s.box))) {
+  }
+  }
+  for (const {el,box} of labels) {
+    if (!el.children.length && getComputedStyle(el).stroke==='none' &&
+        !shapes.some(s=>s.fill!=='none' && inside(box,s.box))) {
       el.style.paintOrder='stroke';
       el.style.stroke='var(--theme-bg,#080808)';
-      el.style.strokeWidth='0.28em';
+      el.style.strokeWidth='0.24em';
       el.style.strokeLinejoin='round';
     }
   }
-  if (labels.some(t => t.box.left<viewport.left || t.box.right>viewport.right ||
-      t.box.top<viewport.top || t.box.bottom>viewport.bottom)) {
-    const b=svg.getBBox(), pad=Math.max(b.width,b.height)*0.02;
-    if (pad>0) svg.setAttribute('viewBox',[b.x-pad,b.y-pad,b.width+2*pad,b.height+2*pad].join(' '));
+  const extents=original.concat(labels.map(t=>t.box));
+  if (extents.some(b => b.left<viewport.left || b.right>viewport.right ||
+      b.top<viewport.top || b.bottom>viewport.bottom)) {
+    // Never shrink the authored motion envelope to the first animation pose.
+    const inv=svg.getScreenCTM().inverse();
+    let x=vb.x,y=vb.y,right=x+vb.width,bottom=y+vb.height;
+    for (const box of extents) {
+      const a=new DOMPoint(box.left,box.top).matrixTransform(inv);
+      const b=new DOMPoint(box.right,box.bottom).matrixTransform(inv);
+      x=Math.min(x,a.x-8); y=Math.min(y,a.y-8);
+      right=Math.max(right,b.x+8); bottom=Math.max(bottom,b.y+8);
+    }
+    if (Number.isFinite(right+bottom+x+y)) svg.setAttribute('viewBox',[x,y,right-x,bottom-y].join(' '));
+  }
+  if (labels.length && responsive) {
+    // Preserve the lettering of dense figures on small screens. The body
+    // provides horizontal panning without scaling down controls or prose.
+    svg.style.minWidth = minWidth+'px';
   }
 }`;
 
@@ -518,11 +663,65 @@ function bindForm(form) {
  * Written WITHOUT template literals/backticks so it can live in a TS template
  * literal and never contains `</script>`.
  */
+// Keep renderer bookkeeping on native timers. Generated loops, including
+// scripts that don't subscribe to ruke:visibility, sleep in place. Preserve
+// cancellation handles and only resume animations paused by the renderer.
+const MOTION = String.raw`
+const nativeFrame = window.requestAnimationFrame.bind(window);
+const nativeCancel = window.cancelAnimationFrame.bind(window);
+const nativeInterval = window.setInterval.bind(window);
+let suspended = false, nextFrame = 0;
+const frames = new Map(), animations = new Set(), timelines = new Set();
+function arm(id, entry) {
+  entry.handle = nativeFrame(time => {
+    frames.delete(id);
+    entry.callback.call(window, time);
+  });
+}
+window.requestAnimationFrame = callback => {
+  const id = ++nextFrame, entry = {callback};
+  frames.set(id, entry);
+  if (!suspended) arm(id, entry);
+  return id;
+};
+window.cancelAnimationFrame = id => {
+  const entry = frames.get(id);
+  if (entry) nativeCancel(entry.handle);
+  frames.delete(id);
+};
+window.setInterval = (fn, ms, ...args) => {
+  if (typeof fn !== 'function') return nativeInterval(fn, ms, ...args);
+  return nativeInterval(() => { if (!suspended) fn.apply(window,args); }, ms);
+};
+function setVisible(visible) {
+  if (suspended === !visible) return;
+  suspended = !visible;
+  if (suspended) {
+    frames.forEach(entry => nativeCancel(entry.handle));
+    for (const a of document.getAnimations()) {
+      if (a.playState === 'running') { a.pause(); animations.add(a); }
+    }
+    for (const svg of document.querySelectorAll('svg')) {
+      if (!svg.ownerSVGElement && !svg.animationsPaused()) { svg.pauseAnimations(); timelines.add(svg); }
+    }
+  } else {
+    frames.forEach((entry,id) => arm(id,entry));
+    for (const a of animations) if (a.playState === 'paused') a.play();
+    animations.clear();
+    for (const svg of timelines) svg.unpauseAnimations();
+    timelines.clear();
+    scheduleMeasure();
+  }
+  window.dispatchEvent(new CustomEvent('ruke:visibility', { detail: { visible } }));
+}
+`;
+
 export const VISUALIZE_BRIDGE_SCRIPT = [
   "(function(){",
   "if (window.__rukeBridge) return;",
   "window.__rukeBridge = true;",
   "var vizId = window.__rukeVizId || '';",
+  MOTION,
   "var pendingHeight = 0, rafId = 0;",
   "var pendingAssets = Object.create(null), pendingResolvers = Object.create(null);",
   "function post(type, payload){",
@@ -536,11 +735,12 @@ export const VISUALIZE_BRIDGE_SCRIPT = [
   // alone: it reports its content box (+ its own padding), never the viewport.
   "  var b = document.body;",
   "  var h = b ? Math.ceil(b.scrollHeight) : 0;",
+  "  if (b) h = Math.max(h,b.offsetHeight);",
   "  if (h > 0 && h !== pendingHeight){ pendingHeight = h; post('resize', { height: h }); }",
   "}",
   "function scheduleMeasure(){",
   "  if (rafId) return;",
-  "  rafId = requestAnimationFrame(function(){ rafId = 0; measure(); });",
+  "  rafId = nativeFrame(function(){ rafId = 0; measure(); });",
   "}",
   // Trusted assets: declarative <img data-asset=\"attachment:name\"> is resolved
   // by the host (the conversation's own uploaded images) and the data URL is
@@ -574,6 +774,7 @@ export const VISUALIZE_BRIDGE_SCRIPT = [
   "  }",
   "}",
   "window.ruke = {",
+  "  scale: scale, connect: connect,",
   "  saveState: function(data){ post('saveState', { data: data }); },",
   "  submit: function(data){ post('submit', { data: data }); },",
   "  sendMessage: function(text){ post('sendMessage', { text: String(text == null ? '' : text) }); },",
@@ -593,14 +794,14 @@ export const VISUALIZE_BRIDGE_SCRIPT = [
   "} catch (e) {}",
   // Liveness heartbeat: a runaway loop blocks this interval, so the host sees
   // the beat go stale and recovers (iframe isolation alone does not contain it).
-  "setInterval(function(){ post('heartbeat', null); }, 3000);",
+  "nativeInterval(function(){ if (!suspended) post('heartbeat', null); }, 3000);",
   // Uncaught script errors are reported so the host can recover the visual.
   "window.addEventListener('error', function(e){",
   "  post('error', { message: String((e && e.message) || 'script error') });",
   "});",
   "window.addEventListener('message', function(e){",
   "  var d = e.data;",
-  "  if (!d || d.__ruke !== 'host') return;",
+  "  if (e.source !== parent || !d || d.__ruke !== 'host') return;",
   "  if (d.action === 'theme' && typeof d.vars === 'string'){",
   "    var el = document.getElementById('ruke-theme');",
   "    if (!el){ el = document.createElement('style'); el.id = 'ruke-theme'; document.head.appendChild(el); }",
@@ -609,8 +810,7 @@ export const VISUALIZE_BRIDGE_SCRIPT = [
   "    el.textContent = ':root{' + d.vars + ';min-height:1px}' + " + safeInlineJson(FRAME_CSS) + ";",
   "    scheduleMeasure();",
   "  } else if (d.action === 'visibility'){",
-  "    window.dispatchEvent(new CustomEvent('ruke:visibility', { detail: { visible: !!d.visible } }));",
-  "    if (!d.visible){ if (rafId){ cancelAnimationFrame(rafId); rafId = 0; } } else { scheduleMeasure(); }",
+  "    setVisible(!!d.visible);",
   "  } else if (d.action === 'asset' && typeof d.ref === 'string'){",
   "    applyAsset(d.ref, typeof d.dataUrl === 'string' ? d.dataUrl : null);",
   "  }",
@@ -618,9 +818,10 @@ export const VISUALIZE_BRIDGE_SCRIPT = [
   SVG_LABELS,
   VISUALIZE_FORM,
   "function boot(){",
+  "  if (ro && document.body) ro.observe(document.body);",
   "  post('ready', null); scanAssets();",
   "  document.querySelectorAll('form[data-ruke]').forEach(bindForm);",
-  "  requestAnimationFrame(function(){",
+  "  nativeFrame(function(){",
   "    for (const svg of document.querySelectorAll('svg[viewBox]')) {",
   "      if (svg.ownerSVGElement) continue;",
   "      try { prepareDiagram(svg); } catch (e) { console.warn('SVG layout skipped', e); }",

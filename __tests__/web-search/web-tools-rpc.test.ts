@@ -174,6 +174,13 @@ describe("web-tools RPC (Rust chat-loop bridge)", () => {
     expect(env.searchSessionId).toBeUndefined();
     expect(env.remainingBudget).toBeTruthy();
     expect((res.json as any).citations).toEqual([]);
+    // The rejection ledger carries the bounded structural fingerprint —
+    // parse-level failures are diagnosable without payload logging.
+    const act = (res.json as any).ledger.at(-1);
+    expect(act.error).toBe("invalid_arguments");
+    expect(act.argShape).toContain("parseError");
+    expect(act.argShape).toContain("rawLen=15");
+    expect(act.argShape).not.toContain("not json");
   });
 
   it("exec with a non-object JSON value is invalid_arguments too", async () => {
@@ -187,6 +194,8 @@ describe("web-tools RPC (Rust chat-loop bridge)", () => {
       argsRaw: "[1,2]",
     });
     expect((res.json as any).envelope.error).toBe("invalid_arguments");
+    // A parsed non-object keeps its shape fact (parsed=array(2)), not values.
+    expect((res.json as any).ledger.at(-1).argShape).toBe("rawLen=5 parsed=array(2)");
   });
 
   it("exec with an unknown tool gets the exact unknown_tool envelope", async () => {

@@ -17,7 +17,9 @@ import FenceRouter from "./render/FenceRouter";
 import { looksLikeTree, looksLikeTreeStart } from "../lib/render/treeParse";
 import { containsMath } from "../lib/render/mathDetect";
 import { loadMathBundle } from "../lib/render/mathLoader";
-import { cutOpenVisualizeFence, normalizeVisualizeTagFence } from "../lib/render/visualize";
+import { findOpenVisualizeFence, normalizeVisualizeTagFence } from "../lib/render/visualize";
+import { resolveVisualAssetRef } from "./render/GeneratedVisual";
+import VisualDraft from "./render/VisualDraft";
 import { stripOrphanScriptRegions } from "../lib/render/prose-sanitize";
 import type { RendererMode } from "../lib/decision/types";
 import type { VizStateEntry } from "../lib/types";
@@ -127,18 +129,25 @@ export default memo(function MarkdownRenderer({
     [streaming, onSend, allowInteractive, decisionMode, messageId, conversationId, vizState, onVizState, resolveAsset],
   );
 
-  // Streaming + truncation safety (brief 2026-12-10 §4): an UNTERMINATED
-  // ```visualize fence is never complete — whether the turn is still streaming
-  // or settled truncated — so its partial source is cut and never reaches the
-  // DOM or mounts a sandbox. Any visualize fence that reaches FenceRouter is
-  // therefore complete, and the sandbox mounts only on finished visual content.
-  const source = useMemo(() => {
-    // Tag-form law (F157): `<visualize>`/`</visualize>` delimiter lines are
-    // normalized to the reserved fence BEFORE the streaming cut, so a tag-form
-    // visual still renders sandboxed instead of leaking its body as prose.
-    const cut = cutOpenVisualizeFence(normalizeVisualizeTagFence(content));
-    return streaming ? stabilizeStreamingTables(cut) : cut;
+  // Only closed fences reach the interactive renderer. While drawing,
+  // keep the completed Markdown tree stable across partial source updates.
+  const { source, draft } = useMemo(() => {
+    const normalized = normalizeVisualizeTagFence(content);
+    const offset = findOpenVisualizeFence(normalized);
+    const cut = offset === null ? normalized : normalized.slice(0, offset);
+    const start = offset === null ? -1 : normalized.indexOf("\n", offset);
+    return {
+      source: streaming ? stabilizeStreamingTables(cut) : cut,
+      draft: streaming && offset !== null ? (start < 0 ? "" : normalized.slice(start + 1)) : null,
+    };
   }, [content, streaming]);
+  const rendered = useMemo(() => (
+    <ReactMarkdown
+      remarkPlugins={plugins.remarkPlugins as never[]}
+      rehypePlugins={plugins.rehypePlugins as never[] | undefined}
+      components={MD_COMPONENTS}
+    >{source}</ReactMarkdown>
+  ), [source, plugins]);
 
   return (
     <RenderContext.Provider value={options}>
@@ -147,13 +156,8 @@ export default memo(function MarkdownRenderer({
           Math formatting could not load — equations are shown as typed.
         </p>
       )}
-      <ReactMarkdown
-        remarkPlugins={plugins.remarkPlugins as never[]}
-        rehypePlugins={plugins.rehypePlugins as never[] | undefined}
-        components={MD_COMPONENTS}
-      >
-        {source}
-      </ReactMarkdown>
+      {rendered}
+      {draft !== null && <VisualDraft source={draft} />}
     </RenderContext.Provider>
   );
 });
@@ -169,6 +173,18 @@ export default memo(function MarkdownRenderer({
  * renderers capture component-scope state; `table` reads context as a
  * component, which is legal regardless of where the function is declared.
  */
+function RemoteImage({ url, alt }: { url: string; alt: string }) {
+  const [src, setSrc] = useState<string | null>();
+  useEffect(() => {
+    let active = true;
+    void resolveVisualAssetRef("image:" + url).then(data => { if (active) setSrc(data); });
+    return () => { active = false; };
+  }, [url]);
+  if (src === null) return <span className="gen-visual-fallback-note">Image unavailable{alt && ` — ${alt}`}</span>;
+  if (!src) return <span className="gen-visual-building" role="status">Loading image…</span>;
+  return <img src={src} alt={alt} className="md-image" loading="lazy" />;
+}
+
 const MD_COMPONENTS = {
   pre({ children }: { children?: ReactNode }) {
     return <FenceRouter>{children}</FenceRouter>;
@@ -196,6 +212,10 @@ const MD_COMPONENTS = {
   },
   img({ node, src, alt, ...props }: { node?: unknown; src?: string; alt?: string }) {
     void node;
+    if (src && /^(?:https?:)?\/\//i.test(src)) {
+      const url = src.startsWith("//") ? "https:" + src : src;
+      return <RemoteImage key={url} url={url} alt={alt ?? ""} />;
+    }
     return <img src={src} alt={alt ?? ""} loading="lazy" className="md-image" {...props} />;
   },
   blockquote({ children }: { children?: ReactNode }) {

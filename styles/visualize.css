@@ -79,6 +79,18 @@
   font-size: 0.85em;
   padding: 0.35rem 0;
 }
+.gen-visual-building::before {
+  content: "";
+  display: inline-block;
+  width: .8em;
+  height: .8em;
+  margin-inline-end: .55em;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: visual-turn 1s linear infinite;
+}
+@keyframes visual-turn { to { transform: rotate(1turn); } }
 
 .gen-visual-fallback {
   margin: var(--reading-gap) 0;
@@ -106,5 +118,5 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .gen-visual-building { animation: none; }
+  .gen-visual-building::before { animation: none; }
 }

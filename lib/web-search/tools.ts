@@ -237,6 +237,15 @@ export interface ToolActionRecord {
   urls?: string[];
   failures?: { target: string; code: string }[];
   sources?: string[];
+  /**
+   * Bounded serialization fingerprint for REJECTED actions whose arguments
+   * never produced usable lookups (invalid_arguments): structural facts
+   * only — raw byte length, JSON parse error, parsed key names with their
+   * shape (type + length/count) — NEVER payload values. An honest diagnosis
+   * distinguishes an empty call, a malformed JSON body and a wrong field
+   * shape without logging what the model asked for (F156 logging law).
+   */
+  argShape?: string;
 }
 
 export interface WebToolSession {
@@ -638,10 +647,10 @@ export interface CitationSeed {
 
 // Byte-locked by the cross-file probe in __tests__/web-search/web-tools.test.ts.
 export const WEB_SEARCH_TOOL_DESCRIPTION =
-  "Search the public web for fresh evidence this turn. A request that requires a real photograph, image or screenshot of a real-world subject makes that requirement itself a missing claim — search BEFORE building the visual so its image URL comes from a page's `images` entry. Never repeat a query already used: missing_claims must name what the current evidence cannot answer, and queries must be NEW keyword-form searches (3-6 keywords, entity-anchored). URLs written by the human belong in read_page, not here.";
+  "Search the public web for fresh evidence this turn. A photo or screenshot that helps the reader identify, compare or understand the subject counts as a missing claim even when the human did not ask for an image. Search before building the visual, then use read_page for the source and image URLs. Never repeat a query already used: missing_claims must name what the current evidence cannot answer, and queries must be NEW keyword-form searches (3-6 keywords, entity-anchored). URLs written by the human belong in read_page, not here.";
 
 export const READ_PAGE_TOOL_DESCRIPTION =
-  "Fetch up to 8 public web pages as readable text in ONE call (one tool round buys N pages). Pass the exact URLs; unsafe or blocked pages come back as structured failures, never as guesses. focus (optional) prunes off-topic sections of the fetched pages against the given terms. Returned passages are addressed §1, §2… per fetched document block; when a page reports truncated/dropped content, call read_page again on that URL with continuation:true (optionally a different focus) to retrieve the remaining blocks from the server's retained copy — no re-fetch, same [S#]. Each fetched page entry also carries an `images` list — the real image URLs the page itself hosts; use one verbatim as image:<url> inside a visualize fence to display a genuine retrieved photo or screenshot.";
+  "Fetch up to 8 public web pages as readable text in ONE call (one tool round buys N pages). Pass the exact URLs; unsafe or blocked pages come back as structured failures, never as guesses. focus (optional) prunes off-topic sections of the fetched pages against the given terms. Returned passages are addressed §1, §2… per fetched document block; when a page reports truncated/dropped content, call read_page again on that URL with continuation:true (optionally a different focus) to retrieve the remaining blocks from the server's retained copy — no re-fetch, same [S#]. Where available, `images` contains actual image URLs from the page. Use an exact URL in Markdown or as image:<url> inside a visualize fence. Link the source and check what the image depicts.";
 
 export interface WebToolDefinition {
   type: "function";
@@ -1436,11 +1445,54 @@ function budgetExhaustedEnvelope(
   };
 }
 
+/**
+ * Structural fingerprint of tool-call arguments for invalid_arguments
+ * provenance. NEVER carries values: raw byte length, parse error, and for
+ * a parsed object the key names with their shape (type + length/count).
+ * `raw` describes the wire bytes as received (parse it here); `parsed`
+ * describes an already-parsed object (executor-level rejections, where the
+ * raw text is gone). Key names are capped so a deranged field name cannot
+ * smuggle a paragraph into the ledger.
+ */
+export function argShapeFingerprint(raw: string | null | undefined, parsed: unknown): string {
+  const shapeOf = (v: unknown): string => {
+    if (Array.isArray(v)) return `array(${v.length})`;
+    if (typeof v === "string") return `string(${v.length})`;
+    if (v === null) return "null";
+    if (typeof v === "object") return `object(${Object.keys(v as object).length})`;
+    return typeof v;
+  };
+  const describe = (value: unknown): string => {
+    if (value === undefined) return "args=absent";
+    if (value === null) return "parsed=null";
+    if (Array.isArray(value)) return `parsed=array(${value.length})`;
+    if (typeof value !== "object") return `parsed=${typeof value}`;
+    const keys = Object.keys(value).slice(0, 8);
+    return `keys=${keys
+      .map((k) => `${k.length > 40 ? `${k.slice(0, 40)}…` : k}:${shapeOf((value as Record<string, unknown>)[k])}`)
+      .join(",")}`;
+  };
+  if (raw === null || raw === undefined) return describe(parsed).slice(0, 240);
+  const len = raw.length;
+  if (len === 0) return "rawLen=0";
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    // The parse MESSAGE embeds an input excerpt (V8 quotes the offending
+    // span) — carrying it would leak payload into the ledger. The category
+    // plus raw length is the honest, value-free diagnostic fact.
+    return `rawLen=${len} parseError=SyntaxError`;
+  }
+  return `rawLen=${len} ${describe(value)}`.slice(0, 240);
+}
+
 function invalidArgsEnvelope(
   session: WebToolSession,
   tool: string,
   detail: string,
   targets?: { queries?: string[]; urls?: string[] },
+  argShape?: string,
 ) {
   // WS18: record the PARSEABLE target subset when args were partly valid
   // (empty after filtering ⇒ no phantom field, nothing was usable).
@@ -1448,6 +1500,7 @@ function invalidArgsEnvelope(
     tool, ok: false, error: "invalid_arguments", requested: 0, retrieved: 0, failed: 0,
     queries: targets?.queries && targets.queries.length > 0 ? targets.queries : undefined,
     urls: targets?.urls && targets.urls.length > 0 ? targets.urls : undefined,
+    ...(argShape ? { argShape } : {}),
   });
   return {
     ok: false,
@@ -1649,7 +1702,7 @@ export async function execWebSearchTool(
   const missing = (Array.isArray(args.missing_claims) ? args.missing_claims : [])
     .filter((c): c is string => typeof c === "string" && c.trim() !== "");
   if (queries.length === 0 || missing.length === 0) {
-    return invalidArgsEnvelope(session, "web_search", "queries[] (1-4) and missing_claims[] (1+) are both required", { queries });
+    return invalidArgsEnvelope(session, "web_search", "queries[] (1-4) and missing_claims[] (1+) are both required", { queries }, argShapeFingerprint(null, args));
   }
   // F80: source scope BEFORE any budget counter — a file-scope refusal
   // burns nothing, and the model gets the attachment's own passages back.
@@ -1883,7 +1936,7 @@ export async function execReadPageTool(
     .map((u) => u.trim())
     .slice(0, READ_PAGE_MAX_URLS);
   if (urls.length === 0) {
-    return invalidArgsEnvelope(session, "read_page", "urls[] must hold 1-8 absolute http(s) URLs", { urls });
+    return invalidArgsEnvelope(session, "read_page", "urls[] must hold 1-8 absolute http(s) URLs", { urls }, argShapeFingerprint(null, args));
   }
   // MHR-E: continuation runs BEFORE the budget gate — a zero-network
   // re-serve of the session's own retained copy charges nothing, and a

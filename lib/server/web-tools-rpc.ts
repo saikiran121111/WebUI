@@ -22,6 +22,7 @@ import {
   remainingBudget,
   recordAction,
   summarizeActionLedger,
+  argShapeFingerprint,
   WEB_TOOL_MAX_ROUNDS_CAP,
   type WebToolConversation,
   type WebToolSession,
@@ -287,7 +288,11 @@ export async function handleWebToolsRpc(
       args = undefined;
     }
     if (!args || typeof args !== "object" || Array.isArray(args)) {
-      recordAction(session, { tool, ok: false, error: "invalid_arguments", requested: 0, retrieved: 0, failed: 0 });
+      const rawArg = typeof body.argsRaw === "string" ? body.argsRaw : null;
+      recordAction(session, {
+        tool, ok: false, error: "invalid_arguments", requested: 0, retrieved: 0, failed: 0,
+        argShape: argShapeFingerprint(rawArg, rawArg === null ? body.argsRaw : undefined),
+      });
       return {
         status: 200,
         json: {

@@ -111,6 +111,10 @@ function db(): Database.Database {
     CREATE INDEX IF NOT EXISTS idx_page_expires ON page_cache(expires_at);
     CREATE INDEX IF NOT EXISTS idx_query_expires ON query_cache(expires_at);
   `);
+  // Retain the bounded set of URLs alongside their source, with the same TTL.
+  if (!_db.prepare("SELECT 1 FROM pragma_table_info('page_cache') WHERE name='images_json'").get()) {
+    _db.exec("ALTER TABLE page_cache ADD COLUMN images_json TEXT");
+  }
   // Enable auto_vacuum on existing DBs that predate this change
   _db.pragma("auto_vacuum = INCREMENTAL");
   return _db;
@@ -339,29 +343,30 @@ export function putCachedQuery(
 export function getCachedPage(url: string): {
   extracted: string;
   tier: string;
+  images?: string[];
 } | null {
   maybePurge();
   const key = pageCacheKey(url);
   // (audit 2026-11-04) A cache READ failure (SQLITE_BUSY from a concurrent
   // writer, corrupt row) must degrade to a miss, never reject the whole
   // extraction call — a cache is an optimization, not a dependency.
-  let row:
-    | { extracted: string; tier: string; expires_at: number }
-    | undefined;
   try {
-    row = db()
+    const row = db()
       .prepare(
-        `SELECT extracted, tier, expires_at FROM page_cache
+        `SELECT extracted, tier, images_json FROM page_cache
          WHERE url_hash = ? AND expires_at > ?`,
       )
       .get(key, Date.now()) as
-      | { extracted: string; tier: string; expires_at: number }
+      | { extracted: string; tier: string; images_json: string | null }
       | undefined;
+    if (!row) return null;
+    const images = row.images_json && JSON.parse(row.images_json);
+    return { extracted: row.extracted, tier: row.tier,
+      ...(Array.isArray(images) && images.length <= 8 &&
+        images.every(u => typeof u === "string" && /^https?:\/\//i.test(u)) ? { images } : {}) };
   } catch {
     return null;
   }
-  if (!row) return null;
-  return { extracted: row.extracted, tier: row.tier };
 }
 
 /**
@@ -376,6 +381,7 @@ export function putCachedPage(
   url: string,
   extracted: string,
   tier: "direct" | "jina" | "adapter" | "metadata" | "wayback" | "browser",
+  images?: string[],
 ): void {
   // Refuse to write if the extracted content is a degraded snippet
   // (<200 chars of signal) or contains WAF challenge boilerplate.
@@ -388,9 +394,10 @@ export function putCachedPage(
   try {
     db()
       .prepare(
-        `INSERT INTO page_cache (url_hash, url, extracted, tier, cached_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO page_cache (url_hash, url, extracted, tier, cached_at, expires_at, images_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(url_hash) DO UPDATE SET
+           images_json = excluded.images_json,
            extracted = excluded.extracted,
            tier = excluded.tier,
            cached_at = excluded.cached_at,
@@ -403,6 +410,7 @@ export function putCachedPage(
         tier,
         now,
         now + CACHE_TTL_MS,
+        images?.length ? JSON.stringify(images.slice(0, 8)) : null,
       );
   } catch (err) {
     cacheDiag("page write", err);

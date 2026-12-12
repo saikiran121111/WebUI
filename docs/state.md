@@ -236,3 +236,24 @@ CSP + size budget). Gates: tsc 0; full vitest 2263/0 (19 skipped); goldens re-re
 clean 56/56 byte-stable; cargo ruke-server 212+1+2+6+19+3+6 0 failed; fence spec 15/15;
 isolated browser probes + inline/expanded screenshots. Real-model exclusive-launcher
 battery still pending. Skill body 8,942/9,000 units. NO commits.
+
+## F159 (2026-12-12/13) — universal visual intelligence + retrieval fix
+
+§1 root cause CONFIRMED and FIXED: the Rust web-loop relay (`web_loop.rs`
+`ToolStreamRelay::absorb_delta`) read `frag.get("arguments")` instead of
+`f.get("arguments")`, so every Rust-transport tool call reached the TS exec seam
+with empty arguments and was rejected `invalid_arguments` pre-execution — introduced
+by 4056af2 (2026-12-10) when the relay was inlined into web_loop.rs; the TS twin was
+correct, hiding the defect offline. Evidence: conversation `c_sa0r6brjdmxkjsjg1`
+ledger (all rejections, requested 0) + model reasoning quoting the seam detail + live
+probe fingerprint `rawLen=0` against SSE capture proving valid wire fragments. Fix +
+regression `relay_assembles_fragmented_tool_arguments_across_chunk_splits` (captured
+production frames, RED→GREEN); kept bounded `argShape` provenance fingerprint (no
+payload values). Live tool layer ALIVE after backend restart: web_search ok:true
+2→10 retrieved, read_page ok:true. §2–§6 shipped as a consolidated skill rewrite
+(8,923/9,000 units): native-first representation ranking, interaction-value rule,
+physical/abstract construction laws, junction-vs-crossing, measured geometry
+(getBBox/foreignObject/gaps/backing plates/12px floor), grouped-and-tabular layout
+law, image authenticity + annotation laws. Gates green (tsc 0, vitest 2265/19/0,
+goldens 56/56, cargo all 0, contracts OK). Exclusive live battery + browser image
+display verification PENDING (§9). NO commits.

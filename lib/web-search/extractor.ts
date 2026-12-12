@@ -1300,6 +1300,7 @@ export async function extractUrl(
   const cached = liveRequired ? null : getCachedPage(url);
   if (cached && cached.extracted.length >= 200) {
     const cachedTier = cached.tier as string;
+    if (cached.images?.length) packet.images = cached.images;
     packet.extraction =
       cachedTier === "jina" ? "jina-fallback" : "direct";
     packet.passages.push({
@@ -1401,12 +1402,11 @@ export async function extractUrl(
     });
     // §12: a TLS-unverified body is never cached — the cache row carries
     // no note, so a replay would silently launder it into a verified read.
-    if (!crossed && !directOut.insecureTls) putCachedPage(url, directOut.markdown, "direct");
+    if (!crossed && !directOut.insecureTls) putCachedPage(url, directOut.markdown, "direct", directOut.images);
     applyDeclaredTimes(packet, directOut);
     // Visual-quality brief (2026-12-10): real image URLs found on the page
     // ride the packet → the read_page envelope's `images` list, the model's
-    // discovery source for `image:<url>` visual assets. Cache replay carries
-    // none (the cache stores text only) — an honest absence.
+    // discovery source for `image:<url>` visual assets.
     if (directOut.images?.length) packet.images = directOut.images;
     return { ...packet, classification: crossed ? "SUCCESS_REDIRECTED" : "SUCCESS_DIRECT" };
   }

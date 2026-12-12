@@ -9,7 +9,7 @@
  *     → read_page envelope `images` list (pinned in web-tools.test.ts).
  *
  * Laws: real URLs only (never synthesized), absolute http(s), deduped,
- * capped; honest absence on cache replay / non-HTML / parse failure.
+ * capped; honest absence on legacy cache replay / non-HTML / parse failure.
  */
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { collectPageImages } from "@/lib/web-search/universal-extractor";
@@ -79,6 +79,15 @@ describe("collectPageImages", () => {
     expect(collectPageImages(`<body>${imgs}</body>`, BASE)).toHaveLength(8);
   });
 
+  it("preserves lazy and responsive images ahead of navigation icons", () => {
+    const html = '<nav><img src="/logo.png"></nav><main>' +
+      '<img src="data:image/gif;base64,AA" data-src="panel.jpg">' +
+      '<img srcset="small.jpg 320w, large.jpg 960w"></main>';
+    expect(collectPageImages(html, BASE, 2)).toEqual([
+      "https://site.example/panel.jpg", "https://site.example/large.jpg",
+    ]);
+  });
+
   it("an image-free or malformed page honestly yields none", () => {
     expect(collectPageImages("<body><p>text only</p></body>", BASE)).toEqual([]);
     expect(collectPageImages("", BASE)).toEqual([]);
@@ -132,7 +141,16 @@ describe("extractUrl image wiring", () => {
     ]);
   });
 
-  it("a cached replay carries NO images (the cache stores text only — honest absence)", async () => {
+  it("retains direct-tier image references when the page is read again", async () => {
+    const images = ["https://cdn.example/photo.jpg"];
+    vi.mocked(getCachedPage).mockReturnValue({
+      extracted: "Cached body text ".repeat(40), tier: "direct", images,
+    });
+    expect((await extractUrl(result({}))).images).toEqual(images);
+    expect(fetchPage).not.toHaveBeenCalled();
+  });
+
+  it("a legacy cache entry without images has none on replay", async () => {
     vi.mocked(getCachedPage).mockReturnValue({
       extracted: "Cached body text ".repeat(40),
       tier: "direct",

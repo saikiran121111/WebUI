@@ -559,13 +559,27 @@ export function collectPageImages(html: string, baseUrl: string, cap = 8): strin
     ]) {
       doc.querySelectorAll(sel).forEach((el: any) => push(el?.getAttribute?.("content")));
     }
+    const secondary: string[] = [];
     doc.querySelectorAll("img").forEach((img: any) => {
+      if (out.length >= cap) return;
       const width = img?.getAttribute?.("width");
       const height = img?.getAttribute?.("height");
       if (width === "1" || height === "1") return; // tracking pixel
-      const src = img?.getAttribute?.("src") || img?.getAttribute?.("data-src");
+      let src = img.getAttribute("data-src") || img.getAttribute("src");
+      if (!src || /^data:/i.test(src)) {
+        // Only use complete candidates supplied by the page. A comma can
+        // also occur inside a URL, so don't split blindly on commas.
+        const set = img.getAttribute("srcset") || img.getAttribute("data-srcset") || "";
+        src = Array.from(set.matchAll(/(?:^|,\s*)(\S+)\s+(\d+(?:\.\d+)?)[wx](?=\s*(?:,|$))/g) as Iterable<RegExpMatchArray>)
+          .sort((a,b) => Number(b[2]) - Number(a[2]))[0]?.[1];
+      }
+      if (img.closest("nav,header,footer") || (Number(width)>0 && Number(width)<48)) {
+        if (src && secondary.length < cap) secondary.push(src);
+        return;
+      }
       push(src);
     });
+    secondary.forEach(push);
   } catch {
     /* linkedom parse failed — no images, never a guess */
   }

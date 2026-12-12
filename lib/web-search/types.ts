@@ -246,7 +246,7 @@ export interface EvidencePacket {
    * http(s), deduped, capped. Surfaced in the read_page envelope's `images`
    * list so the model can use exact URLs with `image:<url>` visual assets
    * instead of guessing. ABSENT — never guessed — on tiers that fetched no
-   * HTML body (cache replay, jina markdown, adapter JSON) and on non-HTML
+   * HTML body (legacy cache, jina markdown, adapter JSON) and on non-HTML
    * documents.
    */
   images?: string[];

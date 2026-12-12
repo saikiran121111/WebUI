@@ -48,6 +48,18 @@ function walk(node: BlockNode): void {
   for (let i = 0; i < kids.length; i++) {
     const n = kids[i];
     if (n.type !== "html") continue;
+    // Some answers emit a standalone asset tag alongside a Markdown
+    // caption. Convert only its public URL and plain alt text. Never pass
+    // attributes, events or raw HTML through to React.
+    if (/^\s*<img\s+[^<>]*>\s*$/i.test(n.value ?? "")) {
+      const attrs = new Map(Array.from(n.value!.matchAll(/\s+([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g),
+        m => [m[1].toLowerCase(), m[2] ?? m[3]]));
+      const url = (attrs.get("data-asset") || attrs.get("src"))?.replace(/^image:/, "");
+      if (url && /^https?:\/\//i.test(url)) {
+        kids[i] = { type: "image", url: url.replace(/&amp;/g, "&"), alt: attrs.get("alt") ?? "" } as BlockNode;
+        continue;
+      }
+    }
     const m = OPEN_RE.exec(n.value ?? "");
     if (!m) continue;
     const tag = m[1].toLowerCase();

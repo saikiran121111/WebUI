@@ -49,6 +49,7 @@ import {
   remainingBudget,
   recordAction,
   summarizeActionLedger,
+  argShapeFingerprint,
   webToolDefinitions,
   execWebSearchTool,
   execReadPageTool,
@@ -713,7 +714,10 @@ describe("P3b action ledger (recordAction / summarizeActionLedger)", () => {
     // same lookups). The core counts/error/round pins are kept verbatim;
     // id/at are pinned separately so the evolution is auditable.
     expect(s.actionLedger.map(({ id, at, ...core }) => core)).toEqual([
-      { tool: "web_search", round: 0, ok: false, error: "invalid_arguments", requested: 0, retrieved: 0, failed: 0 },
+      // Deliberate fixture evolution (argShape provenance, F157-images
+      // diagnosis): the rejected entry now carries the bounded structural
+      // fingerprint; the core pins below stay verbatim for the other rows.
+      { tool: "web_search", round: 0, ok: false, error: "invalid_arguments", requested: 0, retrieved: 0, failed: 0, argShape: "keys=queries:array(1),missing_claims:array(1)" },
       { tool: "web_search", round: 0, ok: true, requested: 1, retrieved: 0, failed: 0, queries: ["alpha beta"] },
       { tool: "web_search", round: 0, ok: false, error: "budget_exhausted", requested: 0, retrieved: 0, failed: 0, queries: ["gamma"] },
     ]);
@@ -731,6 +735,28 @@ describe("P3b action ledger (recordAction / summarizeActionLedger)", () => {
       "Total: 3 tool action(s): 1 lookup(s) requested, 0 retrieved, 0 failed, 2 rejected.",
       "A failed, blocked or empty lookup is NOT evidence that the requested fact does not exist: never conclude nonexistence from a lookup that failed. Say plainly what could not be retrieved, and present anything no successful search or read supports as unverified background knowledge, never as research output.",
     ].join("\n"));
+  });
+
+  it("invalid_arguments fingerprint is structural only — never payload values", async () => {
+    const s = session();
+    const bad = await execWebSearchTool(s, { queries: ["secret retrieval phrase"], missing_claims: [] }, []);
+    expect(bad.error).toBe("invalid_arguments");
+    const rec = s.actionLedger.at(-1)!;
+    expect(rec.argShape).toBe("keys=queries:array(1),missing_claims:array(0)");
+    expect(rec.argShape).not.toContain("secret");
+    expect(rec.argShape).not.toContain("retrieval");
+    expect(rec.argShape).not.toContain("phrase");
+  });
+
+  it("argShapeFingerprint separates empty, malformed, absent and wrong-shape arguments", () => {
+    expect(argShapeFingerprint("", undefined)).toBe("rawLen=0");
+    expect(argShapeFingerprint(undefined, undefined)).toBe("args=absent");
+    expect(argShapeFingerprint("{queries: ", undefined)).toBe("rawLen=10 parseError=SyntaxError");
+    expect(argShapeFingerprint(null, { query: "x", urls: ["a"] })).toBe("keys=query:string(1),urls:array(1)");
+    expect(argShapeFingerprint(null, [1])).toBe("parsed=array(1)");
+    // The parse message would quote an input excerpt — the fingerprint must
+    // never carry it (F156 logging law).
+    expect(argShapeFingerprint("secret phrase", undefined)).not.toContain("secret");
   });
 
   it("read_page counts honest FETCHES, not attempts (SSRF-blocked page = failed, not retrieved)", async () => {

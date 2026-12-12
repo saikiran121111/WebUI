@@ -52,7 +52,7 @@ function hostBackground(): string {
   return getComputedStyle(document.documentElement).getPropertyValue("--theme-bg").trim() || "#080808";
 }
 
-function readThemeVars(): string {
+export function readThemeVars(): string {
   if (typeof window === "undefined") return "";
   const cs = getComputedStyle(document.documentElement);
   const parts: string[] = [];
@@ -90,24 +90,28 @@ const MAX_READY_RETRIES = 1;
  * (the sandbox never networks). Any other reference is a conversation upload,
  * resolved locally from the message's attachments. Returns a data URL or null.
  */
-async function resolveVisualAssetRef(
+const assetRequests = new Map<string, Promise<string | null>>();
+
+export async function resolveVisualAssetRef(
   ref: string | undefined,
   resolveAttachment?: (r: string) => string | null,
 ): Promise<string | null> {
   if (typeof ref !== "string" || !ref) return null;
   if (ref.startsWith("image:")) {
-    try {
-      const res = await fetch("/api/visual-asset", {
+    let pending = assetRequests.get(ref);
+    if (!pending) {
+      pending = fetch("/api/visual-asset", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ url: ref.slice("image:".length) }),
-      });
-      if (!res.ok) return null;
-      const j = await res.json();
-      return typeof j.dataUrl === "string" ? j.dataUrl : null;
-    } catch {
-      return null;
+      }).then(async res => {
+        if (!res.ok) return null;
+        const j = await res.json();
+        return typeof j.dataUrl === "string" ? j.dataUrl : null;
+      }).catch(() => null).finally(() => assetRequests.delete(ref));
+      assetRequests.set(ref, pending);
     }
+    return pending;
   }
   return resolveAttachment ? resolveAttachment(ref) : null;
 }
@@ -142,6 +146,8 @@ export default memo(function GeneratedVisual({
   const [status, setStatus] = useState<Status>("building");
   const [height, setHeight] = useState(0);
   const lastBeatRef = useRef(Date.now());
+  const visible = useRef(true);
+  const [foreground, setForeground] = useState(true);
   // Renderer-owned expand/collapse (brief §4). The SAME mounted iframe is
   // never remounted on expand — state, animation position and focus survive.
   const [expanded, setExpanded] = useState(false);
@@ -151,7 +157,7 @@ export default memo(function GeneratedVisual({
   // A source with no renderable content once scripts/comments are stripped is
   // malformed — recover it into the readable fallback WITHOUT ever mounting
   // (and executing) the empty sandbox.
-  const invalid = tooBig || isMalformedVisualSource(source);
+  const invalid = useMemo(() => tooBig || isMalformedVisualSource(source), [source, tooBig]);
 
   // Interaction-reload law (F155): the restored state is captured ONCE at
   // mount. A reactive `vizState?.[vizId]?.data` would change on the FIRST
@@ -186,7 +192,9 @@ export default memo(function GeneratedVisual({
       if (!msg) return;
       switch (msg.type) {
         case "ready":
-          setStatus("ready");
+          // DOMContentLoaded also fires after a generated script fails to
+          // parse. Its ready notification must not erase the earlier error.
+          setStatus(prev => prev === "failed" ? prev : "ready");
           break;
         case "resize": {
           const h = (msg.payload as { height?: number } | null)?.height;
@@ -220,6 +228,7 @@ export default memo(function GeneratedVisual({
           // with the data URL (or null) — the sandbox never networks.
           const ref = (msg.payload as { ref?: string } | null)?.ref;
           void resolveVisualAssetRef(ref, resolveAsset).then((dataUrl) => {
+            if (e.source !== iframeRef.current?.contentWindow) return;
             iframeRef.current?.contentWindow?.postMessage(
               { __ruke: "host", action: "asset", ref: ref ?? null, dataUrl }, "*",
             );
@@ -248,20 +257,29 @@ export default memo(function GeneratedVisual({
   //    recovered (removed → surrounding response preserved). iframe isolation
   //    alone does not contain a hung loop. ─────────────────────────────────
   useEffect(() => {
-    if (invalid || status !== "ready") return;
+    if (invalid || status !== "ready" || !foreground) return;
     lastBeatRef.current = Date.now();
+    let previous = Date.now();
     const t = setInterval(() => {
-      if (Date.now() - lastBeatRef.current > HEARTBEAT_STALE_MS) {
+      const now = Date.now();
+      // A suspended tab or sleeping device delays the watchdog itself.
+      // Give the frame a fresh window when the host resumes.
+      if (!visible.current || document.hidden || now - previous > HEARTBEAT_STALE_MS) {
+        lastBeatRef.current = now;
+      } else if (now - lastBeatRef.current > HEARTBEAT_STALE_MS) {
+        setFailReason("the visual stopped responding");
         setStatus("failed");
       }
+      previous = now;
     }, 3000);
     return () => clearInterval(t);
-  }, [invalid, status]);
+  }, [invalid, status, foreground]);
 
   // ── Ready watchdog with bounded recovery ─────────────────────────────
   useEffect(() => {
-    if (invalid || status !== "building") return;
+    if (invalid || status !== "building" || !foreground) return;
     const t = setTimeout(() => {
+      if (document.hidden) return;
       if (retryRef.current < MAX_READY_RETRIES) {
         // Transient init race: one bounded remount (same id + frozen state),
         // then a fresh watchdog window. Never loops — the counter is bounded.
@@ -274,7 +292,7 @@ export default memo(function GeneratedVisual({
       }
     }, READY_TIMEOUT_MS);
     return () => clearTimeout(t);
-  }, [invalid, status, buildNonce]);
+  }, [invalid, status, buildNonce, foreground]);
 
   // ── Live theme: re-post on appearance/theme attribute changes ────────
   useEffect(() => {
@@ -294,18 +312,36 @@ export default memo(function GeneratedVisual({
     return () => obs.disconnect();
   }, [invalid]);
 
-  // ── Off-screen pause: tell the sandbox when it is not visible ────────
+  // Page visibility and intersection are independent. Chrome can suspend
+  // timers without firing an intersection change when switching tabs.
   useEffect(() => {
-    if (invalid || status !== "ready") return;
+    if (invalid || status === "failed") return;
     const el = iframeRef.current;
     if (!el) return;
+    let intersects = true;
+    const sync = () => {
+      const active = intersects && !document.hidden && (!document.fullscreenElement || document.fullscreenElement.contains(el));
+      visible.current = active;
+      lastBeatRef.current = Date.now();
+      setForeground(!document.hidden);
+      if (status === "ready") el.contentWindow?.postMessage({ __ruke: "host", action: "visibility", visible: active }, "*");
+    };
     const obs = new IntersectionObserver(entries => {
-      const visible = !!entries[0]?.isIntersecting;
-      el.contentWindow?.postMessage({ __ruke: "host", action: "visibility", visible }, "*");
+      intersects = !!entries.at(-1)?.isIntersecting;
+      sync();
     });
+    document.addEventListener("visibilitychange", sync);
+    document.addEventListener("fullscreenchange", sync);
+    window.addEventListener("pageshow", sync);
+    sync();
     obs.observe(el);
-    return () => obs.disconnect();
-  }, [invalid, status]);
+    return () => {
+      obs.disconnect();
+      document.removeEventListener("visibilitychange", sync);
+      document.removeEventListener("fullscreenchange", sync);
+      window.removeEventListener("pageshow", sync);
+    };
+  }, [invalid, status, buildNonce]);
 
   // ── Expand / collapse (brief §4): renderer-owned, one implementation ──
   // Browser fullscreen is preferred; the `--expanded` fixed surface is the
@@ -346,19 +382,25 @@ export default memo(function GeneratedVisual({
     return () => window.removeEventListener("keydown", onKey);
   }, [expanded]);
 
+  useEffect(() => {
+    if (status === "failed") console.warn("[generated-visual] render failed", { vizId, reason: failReason || "unknown" });
+  }, [status, vizId, failReason]);
+
   if (tooBig) {
     return <VisualFallback vizId={vizId} reason="This visual is too large to render safely." />;
   }
-  if (isMalformedVisualSource(source)) {
+  if (invalid) {
     return <VisualFallback vizId={vizId} reason="This visual came through empty and could not be rendered." />;
   }
   if (status === "failed") {
     // Actionable diagnostic (brief §1): the failure reason is recorded on the
     // fallback element and logged for debugging — never shown as prose.
-    if (typeof console !== "undefined") {
-      console.warn("[generated-visual] render failed", { vizId, reason: failReason || "unknown" });
-    }
-    return <VisualFallback vizId={vizId} reason="This visual could not be rendered." diagnostic={failReason} />;
+    return <VisualFallback vizId={vizId} reason="This visual could not be rendered." diagnostic={failReason}
+      onRetry={() => {
+        setFailReason("");
+        setBuildNonce(n => n + 1);
+        setStatus("building");
+      }} />;
   }
 
   return (
@@ -383,7 +425,6 @@ export default memo(function GeneratedVisual({
           sandbox="allow-scripts"
           srcDoc={srcdoc}
           scrolling="no"
-          loading="lazy"
           onError={() => { setFailReason("the frame failed to load"); setStatus("failed"); }}
           style={{
             display: "block",
@@ -450,7 +491,7 @@ function CollapseIcon() {
  * source is NEVER dumped into the conversation — a failed visual must not
  * leak its markup/scripts as visible text. The surrounding response stays.
  */
-function VisualFallback({ vizId, reason, diagnostic }: { vizId: string; reason: string; diagnostic?: string }) {
+function VisualFallback({ vizId, reason, diagnostic, onRetry }: { vizId: string; reason: string; diagnostic?: string; onRetry?: () => void }) {
   return (
     <div
       className="gen-visual-fallback"
@@ -459,6 +500,7 @@ function VisualFallback({ vizId, reason, diagnostic }: { vizId: string; reason: 
       data-failure-reason={diagnostic || undefined}
     >
       <p className="gen-visual-fallback-note">{reason}</p>
+      {onRetry && <button type="button" onClick={onRetry}>Retry visual</button>}
     </div>
   );
 }

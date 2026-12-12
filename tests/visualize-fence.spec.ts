@@ -559,3 +559,144 @@ test("an unterminated visualize fence exposes no partial HTML", async ({ page })
   // The prose before the fence still renders.
   await expect(page.locator('[data-testid="answer-body"]')).toContainText("Working on it:");
 });
+
+test("streaming draws inert milestones, then activates exactly one completed visual", async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = window.fetch;
+    window.fetch = (url, init) => {
+      if (!String(url).includes("/api/chat")) return original(url, init);
+      return Promise.resolve(new Response(new ReadableStream({
+        start(controller) {
+          (window as any).chunk = (content: string) => {
+            if (content) controller.enqueue(new TextEncoder().encode("data: " + JSON.stringify({ choices: [{ delta: { content } }] }) + "\n\n"));
+            else { controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n")); controller.close(); }
+          };
+        },
+      }), { headers: { "Content-Type": "text/event-stream" } }));
+    };
+    (window as any).runs = 0;
+    window.addEventListener("message", e => { if (e.data === "ran") (window as any).runs++; });
+  });
+  await page.goto("/");
+  const box = page.locator("textarea").first();
+  await box.fill("Draw");
+  await box.press("Enter");
+  await page.waitForFunction(() => !!(window as any).chunk);
+  const push = (text: string) => page.evaluate(t => (window as any).chunk(t), text);
+  await push('~~~visualize\n<svg viewBox="0 0 220 80"><circle cx="20" cy="20" r="12"/><te');
+  const draft = page.frameLocator("iframe[title='Drawing visual']");
+  await expect(draft.locator("circle")).toBeVisible();
+  await push('xt x="42" y="30">Hello</text></svg><script>parent.postMessage("ran","*")</script>');
+  await expect(draft.locator("text")).toHaveText("Hello");
+  expect(await page.evaluate(() => (window as any).runs)).toBe(0);
+  await push("\n~~~\n");
+  await push("");
+  await expect(page.locator(VISUAL_IFRAME)).toBeVisible();
+  await expect(page.locator("iframe")).toHaveCount(1);
+  await expect.poll(() => page.evaluate(() => (window as any).runs)).toBe(1);
+});
+
+test("background suspension preserves state and pauses animation work", async ({ page }) => {
+  await mockStream(page, '~~~visualize\n<input value="original"><script>window.ticks=0;window.framesDrawn=0;setInterval(()=>ticks++,30);requestAnimationFrame(function draw(){framesDrawn++;requestAnimationFrame(draw)})</script>\n~~~');
+  await page.goto("/");
+  await send(page, "Animate");
+  const frame = await visualFrame(page);
+  await frame.locator("input").fill("kept");
+  const counts = () => frame.evaluate(() => [(window as any).ticks, (window as any).framesDrawn]);
+  await expect.poll(async () => (await counts())[1]).toBeGreaterThan(1);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { value: true, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    const now = Date.now;
+    Date.now = () => now() + 60000;
+  });
+  await page.waitForTimeout(200);
+  const paused = await counts();
+  await page.waitForTimeout(3200);
+  await expect(page.locator(VISUAL_IFRAME)).toBeVisible();
+  expect(await counts()).toEqual(paused);
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect.poll(async () => (await counts())[1]).toBeGreaterThan(paused[1]);
+  await expect(frame.locator("input")).toHaveValue("kept");
+});
+
+test("bare image references and Markdown resolve through the trusted asset route", async ({ page }) => {
+  const urls: string[] = [];
+  await page.route("**/api/visual-asset", route => {
+    urls.push(route.request().postDataJSON().url);
+    return route.fulfill({ json: { dataUrl: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" } });
+  });
+  await mockStream(page, '<img data-asset="image:https://cdn.example/a.jpg" alt="Tree" onload="window.flag=1">\n\n![Flower](https://cdn.example/b.jpg)');
+  await page.goto("/");
+  await send(page, "Show both");
+  const imgs = page.getByTestId("answer-body").locator("img.md-image");
+  await expect(imgs).toHaveCount(2);
+  await expect.poll(() => imgs.evaluateAll(nodes => nodes.every(img => (img as HTMLImageElement).naturalWidth > 0))).toBe(true);
+  expect(await page.evaluate(() => (window as any).flag)).toBeUndefined();
+  expect([...new Set(urls)].sort()).toEqual(["https://cdn.example/a.jpg", "https://cdn.example/b.jpg"]);
+});
+
+test("measured geometry, inverse scales and grouped content survive narrow views", async ({ page }) => {
+  await mockStream(page, [
+    "$$\\begin{aligned}p&=1/4\\\\q&=3/4\\end{aligned}$$",
+    "", "~~~visualize",
+    '<div class="viz-col"><svg width="100%" viewBox="0 0 640 160">',
+    '<g transform="translate(40,20)"><rect id="a" width="140" height="60" class="viz-node"/></g>',
+    '<ellipse id="b" cx="500" cy="50" rx="48" ry="30" class="viz-node"/>',
+    '<g transform="translate(20,0)"><line id="edge" class="viz-connector"/></g>',
+    '<text x="5" y="105" text-anchor="middle">An annotation</text>',
+    '<text x="200" y="110">One</text><text x="201" y="110">Two</text></svg>',
+    '<div class="viz-row"><button>Sample</button><output></output></div>',
+    '<div><table class="viz-table"><tr><td><input value="Long value"></td><td><input value="Second entry"></td></tr></table></div></div>',
+    '<script>const q=id=>document.getElementById(id);ruke.connect(q("edge"),q("a"),q("b"));',
+    'const series=ruke.scale(-12,8,220,20);document.querySelector("button").onclick=()=>{document.querySelector("output").textContent=[series(-12),series(8),series.invert(80)].join(",")};</script>',
+    "~~~",
+  ].join("\n"));
+  await page.goto("/");
+  await send(page, "Compare these values");
+  const frame = await visualFrame(page);
+  await expect(page.locator(".katex-display .mtable")).toHaveCount(1);
+  await expect(frame.locator("#edge")).toHaveAttribute("x1", "160");
+  await expect(frame.locator("#edge")).toHaveAttribute("x2", "432");
+  await frame.getByRole("button").click();
+  await expect(frame.locator("output")).toHaveText("220,20,2");
+  await page.setViewportSize({ width: 390, height: 800 });
+  await expect.poll(() => frame.evaluate(() => {
+    const [a,b,c] = [...document.querySelectorAll("text")].map(t=>t.getBoundingClientRect());
+    const svg = document.querySelector("svg")!.getBoundingClientRect();
+    return a.left>=svg.left && (b.top>=c.bottom || c.top>=b.bottom) &&
+      getComputedStyle(document.body).overflowX==="auto" && document.body.scrollWidth>document.body.clientWidth;
+  })).toBe(true);
+});
+
+test("offscreen visuals stop work and resume without restarting their scripts", async ({page}) => {
+  const scene = '~~~visualize\n<div style="height:800px"></div><script>window.ticks=0; window.started=Math.random(); requestAnimationFrame(function frame(){ticks++;requestAnimationFrame(frame)})</script>\n~~~';
+  await mockStream(page, [scene,scene,scene,scene].join("\n\n"));
+  await page.goto("/");
+  await send(page, "Several animations");
+  const views = page.locator(VISUAL_IFRAME);
+  await expect(views).toHaveCount(4);
+  const first = await visualFrame(page);
+  const sample = () => first.evaluate(() => [(window as any).started, (window as any).ticks]);
+  await views.first().scrollIntoViewIfNeeded();
+  await expect.poll(async ()=>(await sample())[1]).toBeGreaterThan(2);
+  await views.last().scrollIntoViewIfNeeded();
+  await page.waitForTimeout(300);
+  const paused = await sample();
+  await page.waitForTimeout(400);
+  expect(await sample()).toEqual(paused);
+  await views.first().scrollIntoViewIfNeeded();
+  await expect.poll(async ()=>(await sample())[1]).toBeGreaterThan(paused[1]);
+  expect((await sample())[0]).toBe(paused[0]);
+});
+
+test("a later ready signal cannot conceal a parse failure", async ({page}) => {
+  await mockStream(page, '~~~visualize\n<button>Broken</button><script>const value = ;</script>\n~~~');
+  await page.goto("/");
+  await send(page, "Script error");
+  await expect(page.getByTestId("generated-visual-fallback")).toBeVisible();
+  await expect(page.getByTestId("answer-body")).not.toContainText("const value");
+});
