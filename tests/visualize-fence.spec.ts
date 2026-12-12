@@ -379,6 +379,44 @@ test("saveState during interaction does NOT reload the iframe", async ({ page })
   await expect(frame.locator("#slider")).toHaveValue("73");
 });
 
+test("the renderer-owned expand control grows the visual without remounting it", async ({ page }) => {
+  // Brief §4: ONE shared expand/collapse control lives in the renderer (not the
+  // model). Expanding uses viewport space and must NOT remount the iframe — the
+  // mounted visualization, its state and animation position survive; collapse
+  // (Escape) restores the inline frame.
+  const visual = [
+    '<div id="marker">state-A</div>',
+    "<script>window.__marker = 'alive';<\/script>",
+  ].join("\n");
+  await mockStream(page, "```visualize\n" + visual + "\n```");
+  await page.goto("/");
+  await send(page, "expand probe");
+
+  const frame = await visualFrame(page);
+  await expect(frame.locator("#marker")).toHaveText("state-A");
+
+  // Icon-only control, accessible name, top-right of the stage.
+  const btn = page.locator(".gen-visual-expand");
+  await expect(btn).toHaveCount(1);
+  await expect(btn).toHaveAttribute("aria-label", "Expand visual");
+  await expect(btn).toHaveAttribute("aria-expanded", "false");
+
+  // Expand: the focused-view surface appears and the SAME iframe is retained.
+  await btn.click();
+  await expect(page.locator(".gen-visual-stage--expanded")).toHaveCount(1);
+  await expect(btn).toHaveAttribute("aria-label", "Collapse visual");
+  await expect(btn).toHaveAttribute("aria-expanded", "true");
+  expect(await frame.evaluate(() => (window as any).__marker)).toBe("alive");
+  await expect(frame.locator("#marker")).toHaveText("state-A");
+
+  // Escape collapses back to the inline frame, state intact.
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".gen-visual-stage--expanded")).toHaveCount(0);
+  await expect(btn).toHaveAttribute("aria-expanded", "false");
+  expect(await frame.evaluate(() => (window as any).__marker)).toBe("alive");
+  await expect(frame.locator("#marker")).toHaveText("state-A");
+});
+
 test("the sandbox canvas blends with the conversation theme and keeps edge spacing", async ({ page }) => {
   // User-facing report (2026-12-10): inside the dark conversation the visual
   // painted an opaque white canvas and content touched all four edges while

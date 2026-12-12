@@ -13,6 +13,67 @@
   overflow: hidden;
 }
 
+/* ── Expand / collapse (brief §4) ────────────────────────────────────────
+ * The stage wraps the iframe plus the ONE renderer-owned control. The same
+ * iframe element is never remounted on expand, so interaction/animation state
+ * survives. Browser fullscreen is preferred; the fixed surface below is the
+ * reliable focused-view fallback when fullscreen is unavailable or denied. */
+
+.gen-visual-stage {
+  position: relative;
+}
+
+/* Icon-only control: top-right corner, no enclosing box, no text, no
+ * decorative background — just a subtle hover/focus affordance. */
+.gen-visual-expand {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--theme-muted, #9a9aa0);
+  cursor: pointer;
+  opacity: 0.7;
+  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+.gen-visual-expand:hover {
+  opacity: 1;
+  color: var(--theme-text, #e8e8e8);
+  background: var(--theme-hover, rgba(255, 255, 255, 0.07));
+}
+.gen-visual-expand:focus-visible {
+  outline: 2px solid var(--theme-accent, #c9c9cc);
+  outline-offset: 1px;
+  opacity: 1;
+}
+
+/* Expanded focused view: fills the viewport, content scrolls if taller. The
+ * collapse icon stays pinned to the top-right of the screen. */
+.gen-visual-stage--expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  overflow: auto;
+  background: var(--theme-bg, #080808);
+  padding: 10px 12px 12px;
+}
+.gen-visual-stage--expanded .gen-visual-expand {
+  position: fixed;
+  top: 14px;
+  right: 16px;
+  z-index: 1001;
+  background: var(--theme-panel, #161616);
+  opacity: 1;
+}
+
 .gen-visual-building {
   color: var(--theme-muted, #888);
   font-size: 0.85em;

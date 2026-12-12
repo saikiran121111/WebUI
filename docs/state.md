@@ -220,3 +220,19 @@ adoption OPEN in `testing/ISSUES.md` F157-images); run history f157 15/15 (pre-s
 f157b OS-sleep abort (7/15, own orphan job drained), f157c harness hydration-race
 contamination (fixed with the `toHaveCount(0)` guard), f157d/f157e test-2 model-script
 crashes (laws added each pass), f157f green. NO commits.
+
+**F158 (2026-12-12) — final universal visual integration.** Reproduced the reported
+failures from the user's own generated masterclass conversation
+(`c_sa0r6brjdmxkjsjg1`): the assessment's "controls but no questions" was a MODEL
+JavaScript syntax error (`capacitor\\'s` mis-escape closes the single-quoted string,
+halting the script — confirmed by `node --check` + an in-browser `error`-event probe),
+addressed by a skill law (valid JS + essential content in static markup). Lazy-loading
+was refuted as the intermittent-cause candidate. Added ONE bounded ready-recovery
+remount + failure diagnostics to `GeneratedVisual` (transient races recover; post-ready
+hangs/errors never retry), the renderer-owned expand/collapse control (fullscreen +
+fixed focused-view fallback, same mounted iframe, Escape), and the math-in-visual skill
+law (Unicode/HTML inside visuals; KaTeX-in-sandbox deferred on the `font-src 'none'`
+CSP + size budget). Gates: tsc 0; full vitest 2263/0 (19 skipped); goldens re-recorded +
+clean 56/56 byte-stable; cargo ruke-server 212+1+2+6+19+3+6 0 failed; fence spec 15/15;
+isolated browser probes + inline/expanded screenshots. Real-model exclusive-launcher
+battery still pending. Skill body 8,942/9,000 units. NO commits.

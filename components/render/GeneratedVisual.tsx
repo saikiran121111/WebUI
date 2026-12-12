@@ -73,6 +73,16 @@ function readThemeVars(): string {
 const READY_TIMEOUT_MS = 6000;
 /** A sandbox whose heartbeat is older than this (≈3 missed 3s beats) is hung. */
 const HEARTBEAT_STALE_MS = 9000;
+/**
+ * Bounded recovery (brief §1): a sandbox that never posts `ready` is usually a
+ * TRANSIENT initialization race (a busy main thread, a deferred srcDoc parse),
+ * not a dead visual — refreshing the conversation fixes exactly these. One
+ * bounded remount (same viz id + frozen state, so identity is preserved) gives
+ * it a fresh attempt before the honest fallback. A visual that fails again, or
+ * fails AFTER ready (hang / script error), is never retried — that prevents
+ * duplicate initialization and animation loops.
+ */
+const MAX_READY_RETRIES = 1;
 
 /**
  * Resolve one asset reference for the sandbox. `image:<url>` is a RETRIEVED web
@@ -128,9 +138,13 @@ export default memo(function GeneratedVisual({
   resolveAsset,
 }: GeneratedVisualProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<Status>("building");
   const [height, setHeight] = useState(0);
   const lastBeatRef = useRef(Date.now());
+  // Renderer-owned expand/collapse (brief §4). The SAME mounted iframe is
+  // never remounted on expand — state, animation position and focus survive.
+  const [expanded, setExpanded] = useState(false);
 
   const vizId = useMemo(() => deriveVisualizeId(messageId, source), [messageId, source]);
   const tooBig = source.length > MAX_VISUALIZE_SOURCE_BYTES;
@@ -146,6 +160,10 @@ export default memo(function GeneratedVisual({
   // "controls appear but do not update anything" report.
   const [initial] = useState(() => vizState?.[vizId]);
   const [stateError, setStateError] = useState("");
+  // Bounded ready recovery: a remount nonce (iframe `key`) + attempt counter.
+  const retryRef = useRef(0);
+  const [buildNonce, setBuildNonce] = useState(0);
+  const [failReason, setFailReason] = useState("");
 
   // srcdoc depends on source + id + frozen restored state ONLY — never the
   // live theme, so a theme change posts an update instead of remounting
@@ -211,9 +229,14 @@ export default memo(function GeneratedVisual({
         case "heartbeat":
           lastBeatRef.current = Date.now();
           break;
-        case "error":
+        case "error": {
+          // Actionable diagnostic (brief §1): keep the sandbox's own error text
+          // for debugging; it is never dumped into the conversation.
+          const reason = (msg.payload as { message?: string } | null)?.message;
+          setFailReason(typeof reason === "string" && reason.trim() ? reason.trim() : "script error");
           setStatus("failed");
           break;
+        }
       }
     };
     window.addEventListener("message", onMessage);
@@ -235,12 +258,23 @@ export default memo(function GeneratedVisual({
     return () => clearInterval(t);
   }, [invalid, status]);
 
-  // ── Ready watchdog ───────────────────────────────────────────────────
+  // ── Ready watchdog with bounded recovery ─────────────────────────────
   useEffect(() => {
     if (invalid || status !== "building") return;
-    const t = setTimeout(() => setStatus(s => (s === "building" ? "failed" : s)), READY_TIMEOUT_MS);
+    const t = setTimeout(() => {
+      if (retryRef.current < MAX_READY_RETRIES) {
+        // Transient init race: one bounded remount (same id + frozen state),
+        // then a fresh watchdog window. Never loops — the counter is bounded.
+        retryRef.current += 1;
+        lastBeatRef.current = Date.now();
+        setBuildNonce(n => n + 1);
+      } else {
+        setFailReason("the visual did not finish initializing");
+        setStatus(s => (s === "building" ? "failed" : s));
+      }
+    }, READY_TIMEOUT_MS);
     return () => clearTimeout(t);
-  }, [invalid, status]);
+  }, [invalid, status, buildNonce]);
 
   // ── Live theme: re-post on appearance/theme attribute changes ────────
   useEffect(() => {
@@ -273,6 +307,45 @@ export default memo(function GeneratedVisual({
     return () => obs.disconnect();
   }, [invalid, status]);
 
+  // ── Expand / collapse (brief §4): renderer-owned, one implementation ──
+  // Browser fullscreen is preferred; the `--expanded` fixed surface is the
+  // reliable fallback when fullscreen is unavailable or denied. Neither path
+  // remounts the iframe, so interaction/animation state is preserved.
+  const toggleExpand = useCallback(() => {
+    const stage = stageRef.current;
+    if (!expanded) {
+      setExpanded(true);
+      if (stage && typeof stage.requestFullscreen === "function") {
+        // A rejected promise just leaves the fixed-surface fallback in place.
+        stage.requestFullscreen().catch(() => {});
+      }
+    } else {
+      setExpanded(false);
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    }
+  }, [expanded]);
+
+  // Keep `expanded` in sync when fullscreen ends by any route (Escape, browser).
+  useEffect(() => {
+    if (!expanded) return;
+    const onFsChange = () => { if (!document.fullscreenElement) setExpanded(false); };
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, [expanded]);
+
+  // Escape collapses the focused view (keyboard accessibility).
+  useEffect(() => {
+    if (!expanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setExpanded(false);
+        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [expanded]);
+
   if (tooBig) {
     return <VisualFallback vizId={vizId} reason="This visual is too large to render safely." />;
   }
@@ -280,7 +353,12 @@ export default memo(function GeneratedVisual({
     return <VisualFallback vizId={vizId} reason="This visual came through empty and could not be rendered." />;
   }
   if (status === "failed") {
-    return <VisualFallback vizId={vizId} reason="This visual could not be rendered." />;
+    // Actionable diagnostic (brief §1): the failure reason is recorded on the
+    // fallback element and logged for debugging — never shown as prose.
+    if (typeof console !== "undefined") {
+      console.warn("[generated-visual] render failed", { vizId, reason: failReason || "unknown" });
+    }
+    return <VisualFallback vizId={vizId} reason="This visual could not be rendered." diagnostic={failReason} />;
   }
 
   return (
@@ -289,34 +367,51 @@ export default memo(function GeneratedVisual({
       data-testid="generated-visual"
       data-viz-id={vizId}
       data-conversation={conversationId ?? undefined}
+      data-expanded={expanded || undefined}
     >
       {status === "building" && (
         <div className="gen-visual-building" aria-live="polite">Preparing visual…</div>
       )}
-      <iframe
-        ref={iframeRef}
-        title="Generated visual"
-        sandbox="allow-scripts"
-        srcDoc={srcdoc}
-        scrolling="no"
-        loading="lazy"
-        onError={() => setStatus("failed")}
-        style={{
-          display: "block",
-          width: "100%",
-          height: height > 0 ? height + "px" : "0px",
-          border: "none",
-          // Fallback law (brief §2): if a browser still paints an opaque
-          // canvas over `transparent`, the exact COMPUTED conversation
-          // background shows through — never a hardcoded black/white.
-          background: "transparent",
-          backgroundColor: hostBackground(),
-          // The host root's USED scheme, not "light dark" auto — auto resolves
-          // to the OS preference, which disagreed with the dark embedded root
-          // and painted the opaque white canvas.
-          colorScheme: hostColorScheme(),
-        }}
-      />
+      <div
+        ref={stageRef}
+        className={"gen-visual-stage" + (expanded ? " gen-visual-stage--expanded" : "")}
+      >
+        <iframe
+          key={buildNonce}
+          ref={iframeRef}
+          title="Generated visual"
+          sandbox="allow-scripts"
+          srcDoc={srcdoc}
+          scrolling="no"
+          loading="lazy"
+          onError={() => { setFailReason("the frame failed to load"); setStatus("failed"); }}
+          style={{
+            display: "block",
+            width: "100%",
+            height: height > 0 ? height + "px" : "0px",
+            border: "none",
+            // Fallback law (brief §2): if a browser still paints an opaque
+            // canvas over `transparent`, the exact COMPUTED conversation
+            // background shows through — never a hardcoded black/white.
+            background: "transparent",
+            backgroundColor: hostBackground(),
+            // The host root's USED scheme, not "light dark" auto — auto resolves
+            // to the OS preference, which disagreed with the dark embedded root
+            // and painted the opaque white canvas.
+            colorScheme: hostColorScheme(),
+          }}
+        />
+        <button
+          type="button"
+          className="gen-visual-expand"
+          onClick={toggleExpand}
+          aria-expanded={expanded}
+          aria-label={expanded ? "Collapse visual" : "Expand visual"}
+          title={expanded ? "Collapse" : "Expand"}
+        >
+          {expanded ? <CollapseIcon /> : <ExpandIcon />}
+        </button>
+      </div>
       {stateError ? <div role="alert" className="gen-visual-fallback-note">{stateError}</div> :
         vizState?.[vizId]?.kind === "submitted" &&
           <div role="status" className="gen-visual-fallback-note">Submitted to this conversation</div>}
@@ -324,14 +419,45 @@ export default memo(function GeneratedVisual({
   );
 });
 
+/** Two diagonal arrows pointing outward — expand (brief §4 icon direction). */
+function ExpandIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <line x1="14" y1="10" x2="20" y2="4" />
+      <polyline points="14 4 20 4 20 10" />
+      <line x1="10" y1="14" x2="4" y2="20" />
+      <polyline points="10 20 4 20 4 14" />
+    </svg>
+  );
+}
+
+/** Two diagonal arrows pointing inward — collapse (brief §4 icon direction). */
+function CollapseIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <line x1="20" y1="4" x2="14" y2="10" />
+      <polyline points="20 10 14 10 14 4" />
+      <line x1="4" y1="20" x2="10" y2="14" />
+      <polyline points="4 14 10 14 10 20" />
+    </svg>
+  );
+}
+
 /**
  * Readable fallback: a short honest note ONLY (F155). The raw implementation
  * source is NEVER dumped into the conversation — a failed visual must not
  * leak its markup/scripts as visible text. The surrounding response stays.
  */
-function VisualFallback({ vizId, reason }: { vizId: string; reason: string }) {
+function VisualFallback({ vizId, reason, diagnostic }: { vizId: string; reason: string; diagnostic?: string }) {
   return (
-    <div className="gen-visual-fallback" data-testid="generated-visual-fallback" data-viz-id={vizId}>
+    <div
+      className="gen-visual-fallback"
+      data-testid="generated-visual-fallback"
+      data-viz-id={vizId}
+      data-failure-reason={diagnostic || undefined}
+    >
       <p className="gen-visual-fallback-note">{reason}</p>
     </div>
   );
