@@ -118,6 +118,13 @@ export async function resolveVisualAssetRef(
 
 type Status = "building" | "ready" | "failed";
 
+// A message from one sandbox should only visit that sandbox's handler.
+// The handler still verifies its live frame and the visual ID before use.
+const visualHandlers = new Map<MessageEventSource, (event: MessageEvent) => void>();
+function routeVisualMessage(event: MessageEvent) {
+  if (event.source) visualHandlers.get(event.source)?.(event);
+}
+
 interface GeneratedVisualProps {
   source: string;
   messageId: string;
@@ -146,7 +153,6 @@ export default memo(function GeneratedVisual({
   const [status, setStatus] = useState<Status>("building");
   const [height, setHeight] = useState(0);
   const lastBeatRef = useRef(Date.now());
-  const visible = useRef(true);
   const [foreground, setForeground] = useState(true);
   // Renderer-owned expand/collapse (brief §4). The SAME mounted iframe is
   // never remounted on expand — state, animation position and focus survive.
@@ -182,8 +188,10 @@ export default memo(function GeneratedVisual({
   }, [invalid, source, initial, vizId]);
 
   // ── Inbound bridge: bind to THIS iframe + the stable viz id ──────────
+  const mountedFrame = !invalid && status !== "failed";
   useEffect(() => {
-    if (invalid) return;
+    const sender = iframeRef.current?.contentWindow;
+    if (!mountedFrame || !sender) return;
     const onMessage = (e: MessageEvent) => {
       // Binding law: the sender must be this component's iframe. An opaque
       // sandbox posts with origin "null", so the source check is the real gate.
@@ -198,7 +206,7 @@ export default memo(function GeneratedVisual({
           break;
         case "resize": {
           const h = (msg.payload as { height?: number } | null)?.height;
-          if (typeof h === "number" && h > 0) setHeight(Math.min(h, 20000));
+          if (typeof h === "number" && h > 0 && Number.isSafeInteger(Math.ceil(h))) setHeight(Math.ceil(h));
           break;
         }
         case "saveState":
@@ -248,32 +256,13 @@ export default memo(function GeneratedVisual({
         }
       }
     };
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, [invalid, vizId, onVizState, onSend, resolveAsset]);
-
-  // ── Liveness recovery (brief refinement §3): a runaway loop blocks the
-  //    sandbox's heartbeat interval, so the beat goes stale and the visual is
-  //    recovered (removed → surrounding response preserved). iframe isolation
-  //    alone does not contain a hung loop. ─────────────────────────────────
-  useEffect(() => {
-    if (invalid || status !== "ready" || !foreground) return;
-    lastBeatRef.current = Date.now();
-    let previous = Date.now();
-    const t = setInterval(() => {
-      const now = Date.now();
-      // A suspended tab or sleeping device delays the watchdog itself.
-      // Give the frame a fresh window when the host resumes.
-      if (!visible.current || document.hidden || now - previous > HEARTBEAT_STALE_MS) {
-        lastBeatRef.current = now;
-      } else if (now - lastBeatRef.current > HEARTBEAT_STALE_MS) {
-        setFailReason("the visual stopped responding");
-        setStatus("failed");
-      }
-      previous = now;
-    }, 3000);
-    return () => clearInterval(t);
-  }, [invalid, status, foreground]);
+    if (!visualHandlers.size) window.addEventListener("message", routeVisualMessage);
+    visualHandlers.set(sender, onMessage);
+    return () => {
+      visualHandlers.delete(sender);
+      if (!visualHandlers.size) window.removeEventListener("message", routeVisualMessage);
+    };
+  }, [mountedFrame, vizId, buildNonce, onVizState, onSend, resolveAsset]);
 
   // ── Ready watchdog with bounded recovery ─────────────────────────────
   useEffect(() => {
@@ -319,12 +308,32 @@ export default memo(function GeneratedVisual({
     const el = iframeRef.current;
     if (!el) return;
     let intersects = true;
+    let watchdog: number | undefined;
+    let previous = Date.now();
+    const checkHeartbeat = () => {
+      const now = Date.now();
+      // Give a sleeping device a fresh window when the host resumes.
+      if (document.hidden || now - previous > HEARTBEAT_STALE_MS) {
+        lastBeatRef.current = now;
+      } else if (now - lastBeatRef.current > HEARTBEAT_STALE_MS) {
+        setFailReason("the visual stopped responding");
+        setStatus("failed");
+      }
+      previous = now;
+    };
     const sync = () => {
+      if (status !== "ready") {
+        setForeground(!document.hidden);
+        return;
+      }
       const active = intersects && !document.hidden && (!document.fullscreenElement || document.fullscreenElement.contains(el));
-      visible.current = active;
-      lastBeatRef.current = Date.now();
-      setForeground(!document.hidden);
-      if (status === "ready") el.contentWindow?.postMessage({ __ruke: "host", action: "visibility", visible: active }, "*");
+      lastBeatRef.current = previous = Date.now();
+      if (active && watchdog === undefined) watchdog = window.setInterval(checkHeartbeat, 3000);
+      if (!active && watchdog !== undefined) {
+        window.clearInterval(watchdog);
+        watchdog = undefined;
+      }
+      el.contentWindow?.postMessage({ __ruke: "host", action: "visibility", visible: active }, "*");
     };
     const obs = new IntersectionObserver(entries => {
       intersects = !!entries.at(-1)?.isIntersecting;
@@ -336,6 +345,7 @@ export default memo(function GeneratedVisual({
     sync();
     obs.observe(el);
     return () => {
+      window.clearInterval(watchdog);
       obs.disconnect();
       document.removeEventListener("visibilitychange", sync);
       document.removeEventListener("fullscreenchange", sync);

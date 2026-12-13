@@ -26,9 +26,13 @@ addEventListener("message", e => {
   if (html === previous) return;
   previous = html;
   document.body.replaceChildren(t.content);
-  const content = document.body.innerText.trim() || document.querySelector("svg :is(path,circle,rect,line,polygon,ellipse,polyline,use)");
-  parent.postMessage({draftHeight:content ? document.body.scrollHeight : 0}, "*");
+  reportSize();
 });
+function reportSize() {
+  const content = document.body.innerText.trim() || document.querySelector("svg :is(path,circle,rect,line,polygon,ellipse,polyline,use)");
+  parent.postMessage({draftHeight:content ? Math.max(document.body.scrollHeight,document.body.offsetHeight) : 0}, "*");
+}
+new ResizeObserver(reportSize).observe(document.body);
 `;
 
 export default function VisualDraft({ source }: { source: string }) {
@@ -48,7 +52,7 @@ export default function VisualDraft({ source }: { source: string }) {
     const receive = (e: MessageEvent) => {
       if (e.source !== frame.current?.contentWindow) return;
       const h = e.data?.draftHeight;
-      if (Number.isFinite(h)) setHeight(Math.max(0, Math.min(h, 20000)));
+      if (Number.isSafeInteger(h) && h >= 0) setHeight(h);
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);

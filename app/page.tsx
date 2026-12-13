@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { ArrowDown, AlertCircle, RefreshCw } from "lucide-react";
 import ChatMessage from "../components/ChatMessage";
@@ -93,13 +93,13 @@ export default function HomePage() {
   // Trusted visual assets (brief refinement §1): the ONLY approved source for a
   // ```visualize sandbox is this conversation's own uploaded images
   // (Attachment.dataUrl). Local + secure — no network, no arbitrary URLs.
-  const conversationAttachments = useMemo(
-    () => messages.flatMap((m) => m.attachments ?? []),
-    [messages],
-  );
+  // Look up uploads only when an asset is requested. Passing a new resolver
+  // every stream chunk defeats memoization of the whole conversation.
+  const committedMessages = useRef(messages);
+  useLayoutEffect(() => { committedMessages.current = messages; }, [messages]);
   const resolveAsset = useCallback(
-    (ref: string) => resolveAssetRef(ref, conversationAttachments),
-    [conversationAttachments],
+    (ref: string) => resolveAssetRef(ref, committedMessages.current.flatMap(m => m.attachments ?? [])),
+    [],
   );
 
   // ---- F19: ONE following/free controller ---------------------------------
@@ -633,8 +633,8 @@ export default function HomePage() {
                     <ChatMessage
                       message={m}
                       onEdit={edit}
-                      onSend={(text) => runSend(text)}
-                      onVizState={(vizId, entry) => updateVisualizeState(m.id, vizId, entry)}
+                      onSend={runSend}
+                      onVizState={updateVisualizeState}
                       resolveAsset={resolveAsset}
                     />
                     {/* Context-compaction divider: marks where the model-facing

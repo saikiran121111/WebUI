@@ -668,7 +668,7 @@ test("measured geometry, inverse scales and grouped content survive narrow views
     const [a,b,c] = [...document.querySelectorAll("text")].map(t=>t.getBoundingClientRect());
     const svg = document.querySelector("svg")!.getBoundingClientRect();
     return a.left>=svg.left && (b.top>=c.bottom || c.top>=b.bottom) &&
-      getComputedStyle(document.body).overflowX==="auto" && document.body.scrollWidth>document.body.clientWidth;
+      svg.left>=0 && svg.right<=innerWidth && document.body.scrollWidth<=document.body.clientWidth;
   })).toBe(true);
 });
 
@@ -693,10 +693,157 @@ test("offscreen visuals stop work and resume without restarting their scripts", 
   expect((await sample())[0]).toBe(paused[0]);
 });
 
+test("sleeping visuals pause timer chains, retain pixels and respect cancellation", async ({page}) => {
+  const scene = [
+    "~~~visualize",
+    '<div style="height:830px"><canvas width="720" height="360" style="width:360px"></canvas></div>',
+    "<script>",
+    'const ctx=document.querySelector("canvas").getContext("2d");',
+    'ctx.fillStyle="#70acb8"; ctx.fillRect(24,22,215,60);ctx.fillText("Scale",300,60);',
+    'window.calls=[0,0,0];',
+    'function pulse(i){calls[i]++;window.chain=setTimeout(pulse,25,i)}',
+    'pulse(0); window.loop=setInterval(i=>calls[i]++,25,1);',
+    'setTimeout(function tick(){calls[2]++;setTimeout(tick,25)},25);',
+    "</script>", "~~~",
+  ].join("\n");
+  await mockStream(page, [scene,scene,scene].join("\n\n"));
+  await page.goto("/");
+  await send(page, "Several clocks");
+  const frame=await visualFrame(page);
+  const sample=()=>frame.evaluate(()=>(window as any).calls as number[]);
+  const canvas=frame.locator("canvas");
+  // Scroll from the chat first. A paused offscreen frame cannot report
+  // consecutive animation frames for Playwright's stability check.
+  const host=page.locator(VISUAL_IFRAME).first();
+  await host.scrollIntoViewIfNeeded();
+  await canvas.scrollIntoViewIfNeeded();
+  await expect.poll(async()=>Math.min(...await sample())).toBeGreaterThan(2);
+  const pixels=await canvas.screenshot();
+  await page.locator(VISUAL_IFRAME).last().scrollIntoViewIfNeeded();
+  await page.waitForTimeout(200);
+  const sleeping=await sample();
+  await page.waitForTimeout(250);
+  expect(await sample()).toEqual(sleeping);
+  await frame.evaluate(()=>{
+    clearInterval((window as any).chain);
+    clearTimeout((window as any).loop);
+  });
+  await host.scrollIntoViewIfNeeded();
+  await canvas.scrollIntoViewIfNeeded();
+  await expect.poll(async()=>(await sample())[2]).toBeGreaterThan(sleeping[2]+2);
+  expect((await sample()).slice(0,2)).toEqual(sleeping.slice(0,2));
+  expect(await canvas.screenshot()).toEqual(pixels);
+});
+
+test("stroke checks keep text clear of transformed curves and disjoint paths", async ({ page }) => {
+  await mockStream(page, [
+    "~~~visualize", '<svg width="100%" viewBox="0 0 640 250">',
+    '<g transform="translate(20 10) scale(1.2 1)"><path d="M 0 140 C 120 0 280 180 400 40" fill="none" stroke="red" stroke-width="8"/></g>',
+    '<path d="M5 12 L14 5 M430 193 L560 193" fill="none" stroke="green" stroke-width="7"/>',
+    '<text x="230" y="106">Velocity</text><text x="450" y="197">Pressure</text></svg>', "~~~"
+  ].join("\n"));
+  await page.goto("/");
+  await send(page, "Annotate");
+  const frame=await visualFrame(page);
+  await expect.poll(()=>frame.evaluate(()=>{
+    const [a,b]=Array.from(document.querySelectorAll("text"),el=>el.getBBox());
+    const texts=[...document.querySelectorAll("text")];
+    return a.width>0 && b.width>0 && texts.every(t=>{
+      const r=t.getBoundingClientRect();
+      return [...document.querySelectorAll("path")].every(path=>{
+        const m=path.getScreenCTM()!.inverse();
+        for(let x=r.left+1;x<r.right;x+=2) for(let y=r.top+1;y<r.bottom;y+=2) {
+          if(path.isPointInStroke(new DOMPoint(x,y).matrixTransform(m))) return false;
+        }
+        return true;
+      });
+    });
+  })).toBe(true);
+});
+
 test("a later ready signal cannot conceal a parse failure", async ({page}) => {
   await mockStream(page, '~~~visualize\n<button>Broken</button><script>const value = ;</script>\n~~~');
   await page.goto("/");
   await send(page, "Script error");
   await expect(page.getByTestId("generated-visual-fallback")).toBeVisible();
   await expect(page.getByTestId("answer-body")).not.toContainText("const value");
+});
+
+test("normal chat owns the scroll through a growing and shrinking visual", async ({page}) => {
+  await mockStream(page, [
+    "Above", "", "~~~visualize",
+    '<main style="height:100vh"><section style="max-height:160px;overflow:auto"><div id="size" style="height:21500px">First</div>Last</section></main>',
+    "~~~", "", "Below",
+  ].join("\n"));
+  await page.goto("/");
+  await send(page, "Long document");
+  const frame = await visualFrame(page);
+  const host = page.locator(VISUAL_IFRAME);
+  await expect.poll(() => host.evaluate(el=>el.clientHeight)).toBeGreaterThan(21500);
+  await expect.poll(() => frame.evaluate(()=> {
+    const section=document.querySelector("section")!;
+    return section.scrollHeight<=section.clientHeight && document.body.scrollHeight<=innerHeight;
+  })).toBe(true);
+  await host.evaluate(el=>el.scrollIntoView({block:"center"}));
+  await page.waitForTimeout(250);
+  const top=await host.evaluate(el=>el.getBoundingClientRect().top);
+  await page.mouse.move(page.viewportSize()!.width*.6,300);
+  await page.mouse.wheel(0,450);
+  await expect.poll(()=>host.evaluate(el=>el.getBoundingClientRect().top)).toBeLessThan(top-100);
+  expect(await frame.evaluate(()=>scrollY+document.body.scrollTop)).toBe(0);
+  await frame.locator("#size").evaluate(el=>el.style.height="80px");
+  await expect.poll(() => host.evaluate(el=>el.clientHeight)).toBeLessThan(180);
+});
+
+test("empty SVG layers are diagnosed without disabling a later drawing", async ({page}) => {
+  await mockStream(page, [
+    "~~~visualize",
+    '<svg role="img" width="100%" viewBox="0 0 420 160"><g></g><g></g></svg>',
+    '<button>Load points</button>',
+    '<script>document.querySelector("button").onclick=()=>document.querySelector("g").innerHTML=\'<circle cx="60" cy="40" r="8"/>\';</script>',
+    "~~~"
+  ].join("\n"));
+  await page.goto("/");
+  await send(page, "Graph");
+  const frame=await visualFrame(page);
+  await expect(frame.locator("[data-ruke-empty]")).toBeVisible();
+  await frame.getByRole("button").click();
+  await expect(frame.locator("circle")).toBeVisible();
+  await expect(frame.locator("[data-ruke-empty]")).toHaveCount(0);
+});
+
+test("network labels, ports and numeric headings survive container changes", async ({page}) => {
+  const boxes=Array.from({length:6},(_,i)=>
+    '<g><rect x="'+i*85+'" y="20" width="100" height="50"/><text x="'+(i*85+8)+'" y="48">Station '+i+'</text></g>');
+  const paths=boxes.slice(1).map((_,i)=>'<path stroke="gray" fill="none" d="M'+(i*85+50)+' 45h85"/>');
+  await mockStream(page, [
+    "~~~visualize", '<div class="viz-col"><div style="overflow:auto"><svg viewBox="0 0 550 100" style="width:100%;min-width:1300px">',
+    ...boxes,...paths,"</svg></div>",
+    '<div><table class="viz-table"><tr><th>Name</th><th>Time</th></tr><tr><td>L</td><td style="text-align:right">24</td></tr></table></div></div>',
+    '<button onclick="const t=document.querySelector(\'table\');t.replaceWith(t.cloneNode(true))">Replace</button>', "~~~"
+  ].join("\n"));
+  await page.goto("/");
+  await send(page, "Plan a rail journey");
+  const frame=await visualFrame(page);
+  const inspect=()=>frame.evaluate(()=>{
+    const boxes=[...document.querySelectorAll("rect")].map(e=>e.getBoundingClientRect());
+    const svg=document.querySelector("svg")!;
+    const edges=[...document.querySelectorAll("path")].every((edge,i)=>
+      [0,edge.getTotalLength()].every((d,j)=>{
+        const p=edge.getPointAtLength(d).matrixTransform(edge.getScreenCTM()!);
+        const b=boxes[i+j];
+        return Math.min(Math.abs(p.x-b.left),Math.abs(p.x-b.right),Math.abs(p.y-b.top),Math.abs(p.y-b.bottom))<1;
+      }));
+    return {fit:svg.parentElement!.scrollWidth<=svg.parentElement!.clientWidth &&
+      boxes.every((b,i)=>b.left>=0 && b.right<=innerWidth && boxes.slice(i+1).every(o=>o.left>=b.right || o.top>=b.bottom)),
+      edges,rows:new Set(boxes.map(b=>b.top)).size};
+  });
+  await expect.poll(inspect).toEqual({fit:true,edges:true,rows:1});
+  await frame.getByRole("button").click();
+  await expect(frame.locator("th").last()).toHaveCSS("text-align","right");
+  await page.setViewportSize({width:390,height:810});
+  await expect.poll(async ()=>(await inspect()).rows).toBeGreaterThan(1);
+  await expect.poll(inspect).toMatchObject({fit:true,edges:true});
+  await page.setViewportSize({width:1450,height:920});
+  await expect.poll(inspect).toEqual({fit:true,edges:true,rows:1});
 });

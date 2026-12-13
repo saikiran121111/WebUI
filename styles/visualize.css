@@ -4,8 +4,10 @@
  * generated content reads as part of the answer, not a widget panel. */
 
 .gen-visual {
-  margin: var(--reading-gap) 0;
-  width: 100%;
+  /* Let the frame's own optical padding sit in the reading gutter. */
+  margin: max(0px, calc(var(--reading-gap) - 14px)) -14px;
+  width: calc(100% + 28px);
+  min-width: 0;
 }
 
 .gen-visual iframe {

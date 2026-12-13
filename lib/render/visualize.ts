@@ -14,6 +14,7 @@
  */
 
 import type { Attachment, Message, VizStateEntry } from "../types";
+import { SVG_NETWORK } from "./svg-network";
 
 export type { VizStateEntry };
 
@@ -194,11 +195,15 @@ const FRAME_CSS = "html,body{margin:0!important;background:transparent!important
 /** Native element defaults below the shared toolkit and authored styles. */
 export const VISUALIZE_BASE_CSS = [
   "*{box-sizing:border-box}",
-  "body{color:var(--theme-text,#e8e8e8);font-family:var(--ruke-font,system-ui,-apple-system,'Segoe UI',sans-serif);",
+  "body{color:var(--theme-text,#e8e8e8);font-family:var(--ruke-reading,var(--ruke-font,system-ui,-apple-system,'Segoe UI',sans-serif));",
   "font-size:var(--chat-text,15px);line-height:var(--reading-line,1.65);}",
   "img{max-width:100%;height:auto;}",
   "figure{margin:0;min-width:0}figcaption{font-size:.88em;line-height:1.5;color:var(--viz-muted);margin-top:.5em;overflow-wrap:anywhere}",
-  "html{overflow:hidden}body{overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--viz-border-strong) transparent;}",
+  "html{overflow:hidden}body{overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;scrollbar-color:var(--viz-border-strong) transparent;}",
+  // The chat owns vertical scrolling. A full-viewport page inside an
+  // auto-sized frame otherwise grows by its padding on every resize.
+  "html:root,html:root body{height:auto!important;max-height:none!important;min-height:1px!important;}",
+  ":where(main,article,section,div,figure,form):is([style*='height' i][style*='vh' i],[data-ruke-flow]){height:auto!important;max-height:none!important;min-height:0!important;}",
   ":where(button,select,input,textarea,output,table){font:inherit;font-variant-numeric:tabular-nums;}",
   ":where(button,select,textarea,input:not([type=range],[type=checkbox],[type=radio],[type=color],[type=file],[type=hidden])){color:var(--viz-text);background:var(--viz-input);border:1px solid var(--viz-border-strong);border-radius:7px;font-size:.9em;line-height:1.35;min-height:34px;max-width:100%;padding:.4em .7em;}",
   ":where(button,select){cursor:pointer;background-color:var(--viz-surface-2);font-weight:500;transition:background-color .14s,border-color .14s;}",
@@ -216,6 +221,7 @@ export const VISUALIZE_BASE_CSS = [
   ":where(body,div,section,form):has(>table){max-width:100%;overflow-x:auto;scrollbar-width:thin;}",
   ":where([role=group],[role=tablist]){flex-wrap:wrap;}",
   "svg{max-width:100%;height:auto;}",
+  "svg[viewBox]:is([width='100%'],[style*='width:100%'],[style*='width: 100%']){min-width:0!important;}",
   // SVG paint doesn't follow HTML color. Keep defaults below authored CSS,
   // including explicit black, inherited group paint and animated strokes.
   ":where(svg text,svg marker):where(:not([fill],[fill]:not([fill=none]) *)){fill:currentColor;}",
@@ -279,7 +285,7 @@ export const VISUALIZE_STYLE_CSS = [
   ".viz-h{font-size:1.15em;font-weight:600;margin:0 0 .5em;color:var(--viz-text);}",
   ".viz-sub{font-size:.9em;color:var(--viz-muted);margin:0 0 .6em;}",
   ".viz-label{font-size:.85em;color:var(--viz-muted);}",
-  ".viz-caption{font-size:.8em;color:var(--viz-faint);}",
+  ".viz-caption{font-size:max(.8em,13px);line-height:1.55;color:var(--viz-faint);white-space:pre-line;}",
   ".viz-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em;}",
   ".viz-num{font-variant-numeric:tabular-nums;}",
   /* layout helpers (wrap at phone widths; no forced cards) */
@@ -317,6 +323,11 @@ export const VISUALIZE_STYLE_CSS = [
      focus and state emphasis */
   ".viz-btn:active{background:var(--viz-active);}",
   ".viz-btn:is([aria-pressed=true],[aria-selected=true],[aria-current=true]){background:var(--viz-active);border-color:var(--viz-muted);font-weight:600;}",
+  // Stacked options read as one list. Keep ordinary action buttons distinct.
+  ".viz-col:has(>.viz-btn[aria-pressed]:nth-child(3))>.viz-btn[aria-pressed]{display:flex;align-items:center;gap:.7em;text-align:start;line-height:1.4;min-height:36px;padding:.48em .75em;font-weight:500;}",
+  ".viz-col:has(>.viz-btn[aria-pressed]:nth-child(3))>.viz-btn[aria-pressed=false]:not(:hover){background:transparent;border-color:transparent;color:var(--viz-muted);}",
+  ".viz-col:has(>.viz-btn[aria-pressed]:nth-child(3))>.viz-btn[aria-pressed]::before{content:'';flex:0 0 .5em;height:.5em;border-radius:50%;box-shadow:inset 0 0 0 1px var(--viz-line);}",
+  ".viz-col:has(>.viz-btn[aria-pressed]:nth-child(3))>.viz-btn[aria-pressed=true]::before{background:var(--viz-blue);box-shadow:none;}",
   ".viz-btn--primary{background:var(--viz-structure-mid);border-color:var(--viz-muted);color:var(--viz-text);font-weight:600;}",
   ".viz-btn--primary:hover{background:var(--viz-surface-2);border-color:var(--viz-text);}",
   ".viz-btn--primary:active{background:var(--viz-active);}",
@@ -325,8 +336,11 @@ export const VISUALIZE_STYLE_CSS = [
   "input[type=\"range\"],input[type=\"checkbox\"],input[type=\"radio\"],input[type=\"color\"],progress,meter{accent-color:var(--viz-blue);cursor:pointer;}",
   /* data tables — clean native comparison styling */
   ".viz-table{width:100%;border-collapse:collapse;font-size:.9em;}",
-  ".viz-table th{text-align:left;font-weight:600;color:var(--viz-muted);padding:.4em .6em;border-bottom:1px solid var(--viz-border-strong);}",
-  ".viz-table td{padding:.4em .6em;border-bottom:1px solid var(--viz-border);}",
+  ".viz-table th{text-align:left;font-weight:600;line-height:1.35;vertical-align:bottom;color:var(--viz-muted);padding:.65rem .6rem;border-bottom:1px solid var(--viz-border-strong);}",
+  ".viz-table td{padding:.48rem .6rem;border-bottom:1px solid var(--viz-border);}",
+  ".viz-table tr:has(td):hover{background:color-mix(in srgb,currentColor 4%,transparent);}",
+  ".viz-table th[data-ruke-align]{text-align:right;}",
+  ".viz-table :is(th,td)[data-ruke-small]{font-size:13px!important;}",
   ".viz-table tr:last-child td{border-bottom:none;}",
   ".viz-table .num{text-align:right;font-variant-numeric:tabular-nums;}",
   /* diagram primitives */
@@ -359,6 +373,52 @@ export const VISUALIZE_STYLE_CSS = [
   ".viz-stroke-c{stroke:var(--viz-c,var(--viz-border-strong));}",
   "@media (prefers-reduced-motion:reduce){*{animation-duration:.001s!important;transition-duration:.001s!important;}}",
 ].join("\n");
+
+const FLOW_LAYOUT = String.raw`
+function naturalFlow() {
+  // Release scroll boxes around normal document content. Leave editors,
+  // lists, positioned viewports and deliberate pan/zoom surfaces alone.
+  for (const el of document.querySelectorAll('main,article,section,div,figure,form')) {
+    if (el.matches('[role],[tabindex],[contenteditable],[data-ruke-flow]') ||
+        !el.firstElementChild || el.closest('svg,canvas')) continue;
+    const css=getComputedStyle(el);
+    if (!/^(auto|scroll)$/.test(css.overflowY) || /^(fixed|absolute)$/.test(css.position) ||
+        css.touchAction==='none' || getComputedStyle(el.firstElementChild).position==='absolute') continue;
+    el.setAttribute('data-ruke-flow','');
+    el.style.overflowY='hidden';
+  }
+}
+// Use the data cells' own alignment. Do not guess types from localized text
+// or change the values. Observe only table hosts for replacement on filters.
+function prepareTables() {
+  const hosts=new Set();
+  function align(table) {
+    const rows=table.rows, head=rows[0];
+    if (!head || rows.length<2 || rows.length*head.cells.length>2000 ||
+        table.querySelector('[colspan],[rowspan],input,select,textarea')) return;
+    const cells=Array.from(table.querySelectorAll('td,th'));
+    const small=cells.filter(c=>parseFloat(getComputedStyle(c).fontSize)<13);
+    for (const h of head.cells) {
+      if (h.localName!=='th' || h.style.textAlign || h.hasAttribute('align')) continue;
+      const right=Array.from(rows).slice(1).every(row=>{
+        const cell=row.cells[h.cellIndex];
+        return cell && cell.localName==='td' && getComputedStyle(cell).textAlign==='right';
+      });
+      h.toggleAttribute('data-ruke-align',right);
+    }
+    for (const cell of small) cell.setAttribute('data-ruke-small','');
+  }
+  for (const table of document.querySelectorAll('table.viz-table')) {
+    align(table);
+    hosts.add(table.parentNode);
+  }
+  for (const host of hosts) {
+    new MutationObserver(records=>{
+      for (const record of records) for (const el of record.addedNodes)
+        if (el.nodeType===1 && el.matches('table.viz-table')) align(el);
+    }).observe(host,{childList:true});
+  }
+}`;
 
 // One pass at the first laid-out frame. Limit geometry work to small diagrams.
 // Keep the original response intact, including all scripts and event handlers.
@@ -394,8 +454,44 @@ function scale(lo, hi, start, end) {
   f.invert = pixel => start===end ? (lo+hi)/2 : lo+(pixel-start)/(end-start)*(hi-lo);
   return f;
 }
+// Chromium can report a 0px viewport on the first frame of a long answer.
+// Observe until each drawing actually has layout, including hidden tabs.
+function whenLaidOut(svg) {
+  const observer=new ResizeObserver(()=>{
+    if (!svg.clientWidth || !svg.clientHeight || !innerWidth) return;
+    observer.disconnect();
+    nativeFrame(()=>{
+      try { prepareDiagram(svg); } catch (e) { console.warn('SVG layout skipped', e); }
+      scheduleMeasure();
+    });
+  });
+  observer.observe(svg);
+}
 function prepareDiagram(svg) {
-  if (!svg.clientWidth) return;
+  // A script can create the layer groups but never attach its geometry.
+  // Leave controls and lazy rendering live, and retire the note on first paint.
+  if (svg.matches('[role=img]') && svg.querySelector('g') &&
+      !svg.querySelector(':scope > :not(g,title,desc,defs),g > :not(g)')) {
+    const empty=()=>!svg.querySelector('path,rect,circle,line,polygon,polyline,ellipse,image,use,foreignObject,text:not([data-ruke-empty])');
+    setTimeout(()=>{
+      if (!svg.isConnected || !empty()) return;
+      const note=document.createElementNS(svg.namespaceURI,'text');
+      note.setAttribute('data-ruke-empty','');
+      note.setAttribute('x','50%'); note.setAttribute('y','50%');
+      note.setAttribute('text-anchor','middle');
+      note.setAttribute('fill','var(--viz-muted)');
+      note.setAttribute('font-size',svg.viewBox.baseVal.width/32);
+      note.style.pointerEvents='none';
+      note.textContent='No shapes were drawn.';
+      const watch=new MutationObserver(()=>{
+        if (!empty()) { watch.disconnect(); note.remove(); }
+        else if (!note.isConnected) svg.append(note);
+      });
+      svg.append(note);
+      watch.observe(svg,{childList:true,subtree:true});
+    },1200);
+    return;
+  }
   const dark = getComputedStyle(svg).colorScheme === 'dark';
   // An unresolved presentation attribute otherwise computes to inherited
   // paint (often black/none). Preserve authored fallbacks and the cascade.
@@ -411,11 +507,11 @@ function prepareDiagram(svg) {
   const texts = svg.querySelectorAll('text');
   const panels = svg.querySelectorAll('rect,circle,ellipse');
   if (!texts.length || texts.length > 160 || panels.length > 400) return;
+  if (fitNetwork(svg)) return;
   const visible = el => el.ownerSVGElement===svg && !el.closest('defs,clipPath,mask,pattern,marker') &&
     el.getClientRects().length && el.getScreenCTM() && getComputedStyle(el).visibility==='visible';
   const vb=svg.viewBox.baseVal;
   const responsive=(svg.getAttribute('width')==='100%' || svg.style.width==='100%') && !svg.style.minWidth && vb.width>0;
-  const minWidth=Math.ceil(vb.width*.75);
   const bounds = el => ({el, box:el.getBoundingClientRect(), fill:getComputedStyle(el).fill});
   const labels = Array.from(texts).filter(visible).map(bounds);
   const shapes = Array.from(panels).filter(visible).map(bounds);
@@ -424,6 +520,7 @@ function prepareDiagram(svg) {
   const inside = (a,b) => cx(a)>b.left && cx(a)<b.right && cy(a)>b.top && cy(a)<b.bottom;
   const overlaps = (a,b,g=0) => a.left<b.right+g && a.right>b.left-g && a.top<b.bottom+g && a.bottom>b.top-g;
   const backing = t => shapes.find(s=>s.fill!=='none' && inside(t.box,s.box) &&
+    s.box.height < t.box.height*6 &&
     s.el.parentNode===t.el.parentNode && s.box.width>t.box.width*.8 && s.box.height>t.box.height);
   // Never enlarge lettering beyond the actual space inside a node. Revert
   // growth that crowds a sibling baseline, keeping the original type scale.
@@ -502,31 +599,145 @@ function prepareDiagram(svg) {
   const original=scripted ? labels.map(t=>t.box) : [];
   // Reject a candidate baseline crossing a visible wire. Restrict hit
   // testing to nearby strokes and a bounded sample of the label footprint.
+  // A long curve's bounding box can cover the whole diagram. Enclose
+  // short continuous sections in conservative bounds before doing exact
+  // stroke tests. Every point is at most half the section's arc length
+  // from its midpoint. Include stroke joins, caps and SVG transforms.
+  function wireBounds(el,box) {
+    const m=el.getScreenCTM();
+    const {a,b,c,d,e,f}=m.inverse(), inv={a,b,c,d,e,f};
+    const css=getComputedStyle(el);
+    const width=parseFloat(css.strokeWidth);
+    const join=css.strokeLinejoin==='miter' ? Number(css.strokeMiterlimit) : 1;
+    const sx=Math.hypot(m.a,m.c), sy=Math.hypot(m.b,m.d);
+    const pad=width*Math.max(1,join/2)+1;
+    const wire={el,box,inv,padX:Infinity,padY:Infinity};
+    if (!Number.isFinite(pad) || !css.strokeWidth.endsWith('px') ||
+        css.vectorEffect!=='none' || m.is2D===false || !sx || !sy) return wire;
+    wire.padX=pad*sx;
+    wire.padY=pad*sy;
+    // Disconnected subpaths can jump between samples. Keep the original
+    // exact test for those, and bound setup work on complex paths.
+    if (el.localName==='path' && (!css.d || css.d.length>2000 || (css.d.match(/[mM]/g)||[]).length!==1)) return wire;
+    if (Math.min(box.width,box.height)<36) return wire;
+    const length=el.getTotalLength();
+    const count=Math.min(96,Math.ceil(length*Math.max(sx,sy)/16));
+    if (count<2 || !Number.isFinite(length)) return wire;
+    const step=length/count, rx=(step/2+pad)*sx, ry=(step/2+pad)*sy;
+    wire.sections=[];
+    for (let i=0;i<count;i++) {
+      const p=el.getPointAtLength((i+.5)*step).matrixTransform(m);
+      wire.sections.push({left:p.x-rx,right:p.x+rx,top:p.y-ry,bottom:p.y+ry});
+    }
+    return wire;
+  }
   const wires=Array.from(svg.querySelectorAll('line,polyline,path,circle,ellipse')).slice(0,160)
     .filter(el=>visible(el) && getComputedStyle(el).stroke!=='none' &&
       (el.localName==='line' || getComputedStyle(el).fill==='none'))
-    .map(el=>({el,box:el.getBoundingClientRect(),inv:el.getScreenCTM().inverse()}));
+    .map(el=>({el,box:el.getBoundingClientRect()}));
+  const probe=new DOMPoint();
   function crossesWire(r) {
-    return wires.some(w=>{
-      if (!overlaps(r,w.box,2)) return false;
-      for (let i=0;i<=12;i++) {
-        for (const y of [cy(r),r.top+1,r.bottom-1]) {
-          const p=new DOMPoint(r.left+r.width*i/12,y).matrixTransform(w.inv);
-          if (w.el.isPointInStroke(p)) return true;
+    const count=Math.max(12,Math.min(72,Math.ceil(r.width/5)));
+    const heights=[cy(r),r.top+1,r.bottom-1];
+    return wires.some(item=>{
+      const {el,box}=item;
+      if (!overlaps(r,box,2)) return false;
+      if (box.height<2 && box.top>r.top && box.bottom<r.bottom) return true;
+      const w=item.bounds??=wireBounds(el,box);
+      const near=w.sections?.filter(s=>overlaps(r,s));
+      if (near && !near.length) return false;
+      const m=w.inv;
+      for (let i=0;i<=count;i++) {
+        const x=r.left+r.width*i/count;
+        if (x<w.box.left-w.padX || x>w.box.right+w.padX) continue;
+        for (const y of heights) {
+          if (y<w.box.top-w.padY || y>w.box.bottom+w.padY) continue;
+          if (near) {
+            let hit=false;
+            for (const s of near) if (x>=s.left && x<=s.right && y>=s.top && y<=s.bottom) { hit=true; break; }
+            if (!hit) continue;
+          }
+          probe.x=x*m.a+y*m.c+m.e;
+          probe.y=x*m.b+y*m.d+m.f;
+          if (w.el.isPointInStroke(probe)) return true;
         }
       }
-      return w.box.height<2 && w.box.top>r.top && w.box.bottom<r.bottom;
+      return false;
     });
   }
   const movable = t => !t.el.children.length && !t.el.hasAttribute('transform') &&
     !t.el.style.transform && !t.el.getAnimations().length &&
     !t.el.closest('[clip-path],mask,a,[role=button]') &&
     !backing(t);
+  // Keep stacked headings and their captions together when a path runs
+  // through both. Try the nearest open side before moving them vertically.
+  const pairs = new Set();
+  for (const t of labels) {
+    if (!movable(t) || pairs.has(t) || Number(getComputedStyle(t.el).fontWeight)<550) continue;
+    const a=t.box;
+    const sub=labels.find(l=>l!==t && movable(l) && !pairs.has(l) &&
+      l.el.parentNode===t.el.parentNode && Math.abs(a.left-l.box.left)<2 &&
+      l.box.top>a.top && Math.abs(l.box.top-a.bottom)<a.height*.5);
+    if (!sub) continue;
+    const b=sub.box;
+    const r=new DOMRect(a.left,a.top,Math.max(a.width,b.width),b.bottom-a.top);
+    const blocked=box=>labels.some(l=>l!==t && l!==sub && overlaps(box,l.box,2)) ||
+      shapes.some(s=>s.fill!=='none' && overlaps(box,s.box) && !inside(r,s.box)) || crossesWire(box);
+    function place() {
+      const clamp=x=>Math.max(viewport.left+5,Math.min(x,viewport.right-r.width-5));
+      const options=[[clamp(r.left),r.top]];
+      for (let i=1;i<=6;i++) for (const sign of [-1,1]) {
+        options.push([clamp(r.left+sign*i*a.height),r.top],[clamp(r.left),r.top+sign*i*a.height]);
+      }
+      for (const [x,y] of options) {
+        if (blocked(new DOMRect(x,y,r.width,r.height))) continue;
+        for (const l of [t,sub]) {
+          pairs.add(l);
+          if (x!==r.left || y!==r.top) move(l.el,x-r.left,y-r.top);
+          l.box=l.el.getBoundingClientRect();
+        }
+        return true;
+      }
+      return false;
+    }
+    if (place()) continue;
+    // A two-line caption often fits between strokes where one long line
+    // cannot. Measure the result and undo an unsuccessful wrap.
+    const el=sub.el, text=el.textContent;
+    if (b.width>a.width*1.5 && el.hasAttribute('x') && getComputedStyle(el).textAnchor==='start') {
+      const mid=text.length/2;
+      const split=Array.from(text.matchAll(/\s+/g),m=>m.index+1)
+        .sort((a,b)=>Math.abs(a-mid)-Math.abs(b-mid))[0];
+      if (split) {
+        const line=document.createElementNS(svg.namespaceURI,'tspan');
+        line.setAttribute('x',el.getAttribute('x'));
+        line.setAttribute('dy','1.3em');
+        line.textContent=text.slice(split);
+        el.replaceChildren(text.slice(0,split),line);
+        const wrapped=el.getBoundingClientRect();
+        r.width=Math.max(a.width,wrapped.width);
+        r.height=wrapped.bottom-r.top;
+        if (place()) continue;
+        el.textContent=text;
+      }
+    }
+    // An inseparable caption can be wider than the corridor it describes.
+    // Preserve reading order and give it a contrasting halo in that case.
+    if (!pairs.has(t)) for (const l of [t,sub]) {
+      pairs.add(l);
+      if (getComputedStyle(l.el).stroke==='none') {
+        l.el.style.paintOrder='stroke';
+        l.el.style.stroke='var(--theme-bg,#080808)';
+        l.el.style.strokeWidth='.32em';
+        l.el.style.strokeLinejoin='round';
+      }
+    }
+  }
   // Move loose annotations only. Preserve the original anchor's horizontal
   // span and try the nearest clear baseline before expanding the viewBox.
   for (const t of labels.slice().sort((a,b)=>b.box.width-a.box.width)) {
     const r=t.box;
-    if (!r.height || !r.width || !movable(t)) continue;
+    if (!r.height || !r.width || pairs.has(t) || !movable(t)) continue;
     const dx = Math.max(viewport.left+6-r.left,Math.min(0,viewport.right-6-r.right));
     const shift = Math.abs(dx)<r.width*.85 ? dx : 0;
     const candidates = [0];
@@ -534,15 +745,34 @@ function prepareDiagram(svg) {
       if (other===t || !overlaps(r,other.box)) continue;
       candidates.push(other.box.top-r.bottom-3,other.box.bottom-r.top+3);
     }
-    if (!shift && candidates.length===1 && !crossesWire(r)) continue;
+    const originalHit=!shift && candidates.length===1 ? crossesWire(r) : undefined;
+    if (originalHit===false) continue;
     const step=r.height+3;
     candidates.push(step,-step,2*step,-2*step,2.5*step,-2.5*step);
+    let placed=false;
     for (const dy of candidates.sort((a,b)=>Math.abs(a)-Math.abs(b))) {
+      if (dy===0 && originalHit) continue;
       const box=new DOMRect(r.left+shift,r.top+dy,r.width,r.height);
       if (Math.abs(dy)>2.5*step || labels.some(l=>l!==t && overlaps(box,l.box,2))) continue;
       if (shapes.some(s=>s.fill!=='none' && overlaps(box,s.box) && !inside(r,s.box)) || crossesWire(box)) continue;
       if (shift || dy) { move(t.el,shift,dy); t.box=box; }
+      placed=true;
       break;
+    }
+    if (!placed && (originalHit ?? crossesWire(r))) {
+      // A vertical stroke can obstruct every baseline. Slide sideways only
+      // while the candidate still overlaps the original annotation span.
+      for (let i=1;i<=5 && !placed;i++) for (const dx of [-1,1]) {
+        const x=r.left+dx*i*r.width/6;
+        const box=new DOMRect(x,r.top,r.width,r.height);
+        if (x<viewport.left+4 || box.right>viewport.right-4 ||
+            labels.some(l=>l!==t && overlaps(box,l.box,2)) ||
+            shapes.some(s=>s.fill!=='none' && overlaps(box,s.box) && !inside(r,s.box)) || crossesWire(box)) continue;
+        move(t.el,x-r.left,0);
+        t.box=box;
+        placed=true;
+        break;
+      }
     }
   }
   const staticDiagram = !scripted && !svg.querySelector('animate,animateTransform') &&
@@ -605,11 +835,6 @@ function prepareDiagram(svg) {
     }
     if (Number.isFinite(right+bottom+x+y)) svg.setAttribute('viewBox',[x,y,right-x,bottom-y].join(' '));
   }
-  if (labels.length && responsive) {
-    // Preserve the lettering of dense figures on small screens. The body
-    // provides horizontal panning without scaling down controls or prose.
-    svg.style.minWidth = minWidth+'px';
-  }
 }`;
 
 // Optional native form for simple questions and editors. Only a deliberate
@@ -670,6 +895,8 @@ const MOTION = String.raw`
 const nativeFrame = window.requestAnimationFrame.bind(window);
 const nativeCancel = window.cancelAnimationFrame.bind(window);
 const nativeInterval = window.setInterval.bind(window);
+const nativeTimeout = window.setTimeout.bind(window);
+const clearTimer = window.clearTimeout.bind(window);
 let suspended = false, nextFrame = 0;
 const frames = new Map(), animations = new Set(), timelines = new Set();
 function arm(id, entry) {
@@ -689,14 +916,58 @@ window.cancelAnimationFrame = id => {
   if (entry) nativeCancel(entry.handle);
   frames.delete(id);
 };
-window.setInterval = (fn, ms, ...args) => {
-  if (typeof fn !== 'function') return nativeInterval(fn, ms, ...args);
-  return nativeInterval(() => { if (!suspended) fn.apply(window,args); }, ms);
+// Stop the browser's wakeups as well as the callback. Keep first-time
+// timeouts live for initialization and async work. A timeout scheduled
+// from another timeout can continue a drawing loop without using rAF.
+const timers = new Map();
+let nextTimer=0, inTimeout=false;
+function armTimer(t) {
+  if (t.repeat) t.handle=nativeInterval(t.run,t.ms);
+  else {
+    t.due=performance.now()+t.ms;
+    t.handle=nativeTimeout(t.run,t.ms);
+  }
+}
+function scheduleTimer(repeat,fn,ms,args) {
+  const id=++nextTimer;
+  const t={repeat, ms:Math.max(0,ms|0), pausable:repeat || inTimeout, handle:0};
+  if (typeof fn!=='function') {
+    // Preserve the browser's CSP enforcement for string handlers.
+    return (repeat ? nativeInterval : nativeTimeout)(fn,ms,...args);
+  }
+  t.run=()=>{
+    if (!repeat) timers.delete(id);
+    inTimeout=!repeat;
+    try { fn.apply(window,args); } finally { inTimeout=false; }
+  };
+  timers.set(id,t);
+  if (!suspended || !t.pausable) armTimer(t);
+  return id;
+}
+window.setInterval=(fn,ms,...args)=>scheduleTimer(true,fn,ms,args);
+window.setTimeout=(fn,ms,...args)=>scheduleTimer(false,fn,ms,args);
+// Timeout and interval handles share a namespace and can cross-cancel.
+window.clearInterval=window.clearTimeout=id=>{
+  const t=timers.get(Number(id));
+  if (!t) return;
+  clearTimer(t.handle);
+  timers.delete(Number(id));
 };
+let beat;
+function startHeartbeat() {
+  beat=nativeInterval(()=>post('heartbeat', null),3000);
+}
 function setVisible(visible) {
   if (suspended === !visible) return;
   suspended = !visible;
   if (suspended) {
+    clearTimer(beat);
+    const now=performance.now();
+    for (const t of timers.values()) if (t.pausable) {
+      clearTimer(t.handle);
+      if (!t.repeat) t.ms=Math.max(0,t.due-now);
+      t.handle=0;
+    }
     frames.forEach(entry => nativeCancel(entry.handle));
     for (const a of document.getAnimations()) {
       if (a.playState === 'running') { a.pause(); animations.add(a); }
@@ -705,6 +976,8 @@ function setVisible(visible) {
       if (!svg.ownerSVGElement && !svg.animationsPaused()) { svg.pauseAnimations(); timelines.add(svg); }
     }
   } else {
+    startHeartbeat();
+    for (const t of timers.values()) if (t.pausable) armTimer(t);
     frames.forEach((entry,id) => arm(id,entry));
     for (const a of animations) if (a.playState === 'paused') a.play();
     animations.clear();
@@ -728,6 +1001,9 @@ export const VISUALIZE_BRIDGE_SCRIPT = [
   "  try { parent.postMessage({ __ruke: 'visualize', id: vizId, type: type, payload: payload || null }, '*'); } catch (e) {}",
   "}",
   "function measure(){",
+  // A zero-width frame wraps every word before its host column is known.
+  // Publishing that provisional height can leave a long gap offscreen.
+  "  if (!innerWidth) return;",
   // Shrink law (brief §5): documentElement.scrollHeight is FLOORED at the
   // iframe's own viewport height, so once the host grows the iframe element,
   // max(...) can never report a SMALLER content height — the measurement feeds
@@ -794,9 +1070,12 @@ export const VISUALIZE_BRIDGE_SCRIPT = [
   "} catch (e) {}",
   // Liveness heartbeat: a runaway loop blocks this interval, so the host sees
   // the beat go stale and recovers (iframe isolation alone does not contain it).
-  "nativeInterval(function(){ if (!suspended) post('heartbeat', null); }, 3000);",
+  "startHeartbeat();",
   // Uncaught script errors are reported so the host can recover the visual.
   "window.addEventListener('error', function(e){",
+  // A deferred ResizeObserver notification on a viewport transition is a
+  // browser scheduling signal. It does not mean the generated script threw.
+  "  if (!e.error && /^ResizeObserver loop (limit exceeded|completed with undelivered notifications\\.)$/.test(e.message)) return;",
   "  post('error', { message: String((e && e.message) || 'script error') });",
   "});",
   "window.addEventListener('message', function(e){",
@@ -815,6 +1094,8 @@ export const VISUALIZE_BRIDGE_SCRIPT = [
   "    applyAsset(d.ref, typeof d.dataUrl === 'string' ? d.dataUrl : null);",
   "  }",
   "});",
+  FLOW_LAYOUT,
+  SVG_NETWORK,
   SVG_LABELS,
   VISUALIZE_FORM,
   "function boot(){",
@@ -822,9 +1103,11 @@ export const VISUALIZE_BRIDGE_SCRIPT = [
   "  post('ready', null); scanAssets();",
   "  document.querySelectorAll('form[data-ruke]').forEach(bindForm);",
   "  nativeFrame(function(){",
+  "    naturalFlow();",
+  "    prepareTables();",
   "    for (const svg of document.querySelectorAll('svg[viewBox]')) {",
   "      if (svg.ownerSVGElement) continue;",
-  "      try { prepareDiagram(svg); } catch (e) { console.warn('SVG layout skipped', e); }",
+  "      whenLaidOut(svg);",
   "    }",
   "    scheduleMeasure();",
   "  });",
@@ -833,6 +1116,7 @@ export const VISUALIZE_BRIDGE_SCRIPT = [
   "if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);",
   "else boot();",
   "window.addEventListener('load', scheduleMeasure);",
+  "window.addEventListener('resize', scheduleMeasure);",
   "})();",
 ].join("\n");
 

@@ -22,7 +22,7 @@ interface ChatMessageProps {
   /** Lets interactive visuals (```visualize bridge) send validated follow-ups. */
   onSend?: (text: string) => void;
   /** Persists a ```visualize interaction state for this message. */
-  onVizState?: (vizId: string, entry: VizStateEntry) => void;
+  onVizState?: (messageId: string, vizId: string, entry: VizStateEntry) => void;
   /** Resolves an approved asset reference for this conversation's ```visualize sandboxes. */
   resolveAsset?: (ref: string) => string | null;
 }
@@ -42,6 +42,10 @@ interface ChatMessageProps {
 export default memo(function ChatMessage({ message, onEdit, onSend, onVizState, resolveAsset }: ChatMessageProps) {
   const { role, content, reasoning, reasoningMs, state, toolCalls, attachments, citations, error, usedSkill } = message;
   const isUser = role === "user";
+  const saveVisual = useCallback(
+    (vizId: string, entry: VizStateEntry) => onVizState?.(message.id, vizId, entry),
+    [message.id, onVizState],
+  );
   // A pasted URL is a piece of the user's own message — surface it as an
   // attachment chip (what the model reads as "attached URL"), never as a
   // giant text blob inside the bubble.
@@ -252,7 +256,7 @@ export default memo(function ChatMessage({ message, onEdit, onSend, onVizState, 
           message={message}
           citationMap={citationMap}
           onSend={onSend}
-          onVizState={onVizState}
+          onVizState={onVizState ? saveVisual : undefined}
           resolveAsset={resolveAsset}
         />
 
